@@ -153,61 +153,53 @@ codegenUncurriedApp env fn args =
 codegenAbs :: CodegenEnv -> Array (Tuple (Maybe Ident) Level) -> TcoExpr -> Lowered
 codegenAbs env params body =
   let
-    res = freshNames RefStrict env params
+    Tuple fnId env0 = genFresh "fn" env
+    res = freshNames RefStrict env0 params
     pyParams = map PyUserIdent res.value
     stmts = codegenBlockStatements pureMode res.accum body
   in
-    codegenCurriedFunction env pyParams stmts
+    codegenCurriedFunction env0 fnId pyParams stmts
 
 codegenUncurriedAbs
   :: CodegenEnv -> BlockMode -> Array (Tuple (Maybe Ident) Level) -> TcoExpr -> Lowered
 codegenUncurriedAbs env mode params body =
   let
-    res = freshNames RefStrict env params
+    Tuple fnId env0 = genFresh "fn" env
+    res = freshNames RefStrict env0 params
     pyParams = map PyUserIdent res.value
     stmts = codegenBlockStatements mode res.accum body
   in
     case stmts of
       [ PyReturn (Just singleExpr) ] -> pureExpr env (PyLambda pyParams singleExpr)
       _ ->
-        let
-          Tuple fnId env' = genFresh "fn" env
-        in
-          { stmts: [ PyDef { name: fnId, params: pyParams, body: ensureNonEmpty stmts } ]
-          , expr: localVar fnId
-          , env: env'
-          }
+        { stmts: [ PyDef { name: fnId, params: pyParams, body: ensureNonEmpty stmts } ]
+        , expr: localVar fnId
+        , env: env0
+        }
 
-codegenCurriedFunction :: CodegenEnv -> Array PyIdent -> Array PyStmt -> Lowered
-codegenCurriedFunction env params bodyStmts = case bodyStmts of
+codegenCurriedFunction :: CodegenEnv -> PyIdent -> Array PyIdent -> Array PyStmt -> Lowered
+codegenCurriedFunction env fnId params bodyStmts = case bodyStmts of
   [ PyReturn (Just singleExpr) ] ->
     pureExpr env (foldr (\p acc -> PyLambda [ p ] acc) singleExpr params)
   _ -> case Array.uncons params of
     Nothing ->
-      let
-        Tuple fnId env' = genFresh "fn" env
-      in
-        { stmts: [ PyDef { name: fnId, params: [], body: ensureNonEmpty bodyStmts } ]
-        , expr: localVar fnId
-        , env: env'
-        }
+      { stmts: [ PyDef { name: fnId, params: [], body: ensureNonEmpty bodyStmts } ]
+      , expr: localVar fnId
+      , env
+      }
     Just { head: p0, tail: rest } ->
       if Array.null rest then
-        let
-          Tuple fnId env' = genFresh "fn" env
-        in
-          { stmts: [ PyDef { name: fnId, params: [ p0 ], body: ensureNonEmpty bodyStmts } ]
-          , expr: localVar fnId
-          , env: env'
-          }
+        { stmts: [ PyDef { name: fnId, params: [ p0 ], body: ensureNonEmpty bodyStmts } ]
+        , expr: localVar fnId
+        , env
+        }
       else
         let
-          Tuple workerId env' = genFresh "fn" env
-          workerDef = PyDef { name: workerId, params, body: ensureNonEmpty bodyStmts }
-          callWorker = PyCall (localVar workerId) (map localVar params)
+          workerDef = PyDef { name: fnId, params, body: ensureNonEmpty bodyStmts }
+          callWorker = PyCall (localVar fnId) (map localVar params)
           curried = foldr (\p acc -> PyLambda [ p ] acc) callWorker params
         in
-          { stmts: [ workerDef ], expr: curried, env: env' }
+          { stmts: [ workerDef ], expr: curried, env }
 
 codegenAccessor :: CodegenEnv -> TcoExpr -> BackendAccessor -> Lowered
 codegenAccessor env a acc =

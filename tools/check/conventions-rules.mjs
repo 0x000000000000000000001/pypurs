@@ -44,8 +44,10 @@ export const layerRules = [
   {
     layer: /^Pypurs\.PyPass(\.|$)/,
     allows: (name) =>
-      /^(Pypurs\.PyPass|Pypurs\.PyAst)(\.|$)/.test(name) || name === 'Pypurs.RuntimeNames',
-    message: 'PyPass may only depend on PyPass, PyAst and RuntimeNames',
+      /^(Pypurs\.PyPass|Pypurs\.PyAst)(\.|$)/.test(name) ||
+      name === 'Pypurs.RuntimeNames' ||
+      name === 'Pypurs.Budget',
+    message: 'PyPass may only depend on PyPass, PyAst, Budget and RuntimeNames',
   },
   {
     layer: /^Pypurs\.Printer(\.|$)/,

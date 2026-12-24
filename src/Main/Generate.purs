@@ -12,10 +12,11 @@ import Data.Foldable (foldl, for_)
 import Data.List (List(..))
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
+import Data.String as String
 import Effect (Effect)
 import Effect.Aff (Aff, runAff_)
 import Effect.Class (liftEffect)
@@ -44,6 +45,7 @@ import Pypurs.Printer
   , printRuntime
   )
 import Pypurs.PyAst.Names (mangleForeignModuleName, mangleModuleName)
+import Pypurs.PyPass.Pipeline as PyPass
 import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.Builder
   ( BuildEnv
@@ -142,12 +144,13 @@ translateAndEmit cfg ffiInfos ctorsRef aritiesRef emitModular emitBundle backend
     cgOpts = defaultCodegenOptions { devMode = cfg.options.devMode }
   cgRes <- Profile.measurePure cfg.profile "translate" modNameStr \_ ->
     codegenModule cgOpts prevCtors prevArities mbFfiInfo backendMod
+  let pyModule = PyPass.runPyPasses cfg.options.devMode cgRes.pyModule
   let modCtors = extractModuleCtors backendMod
   Ref.write (Map.union modCtors prevCtors) ctorsRef
   Ref.write (Map.union cgRes.arities prevArities) aritiesRef
   when emitModular do
     let pkgDir = joinPath cfg.options.outputDir RN.packageDir
-    let pyCode = printModularModule cgRes.pyModule
+    let pyCode = printModularModule pyModule (isJust mbForeignSrc)
     Profile.measureEffect cfg.profile "py.write" modNameStr do
       mkdirAndWriteIfChanged pkgDir (joinPath pkgDir (mangleModuleName modName <> ".py")) pyCode
       for_ mbForeignSrc \fSrc ->
@@ -155,17 +158,29 @@ translateAndEmit cfg ffiInfos ctorsRef aritiesRef emitModular emitBundle backend
           (prependFfiHeader fSrc)
   let
     bundleBlock =
-      if emitBundle then Just (printBundleBlock cgRes.pyModule mbForeignSrc)
+      if emitBundle then Just (printBundleBlock pyModule mbForeignSrc)
       else Nothing
   pure
     { name: modNameStr
-    , runtimeHelpers: cgRes.pyModule.runtimeHelpers
+    , runtimeHelpers: pyModule.runtimeHelpers
     , bundleBlock
     }
 
 prependFfiHeader :: String -> String
 prependFfiHeader src =
-  "from .runtime import pypurs_export\n" <> src
+  let
+    lines = String.split (String.Pattern "\n") src
+    isFuture l = String.contains (String.Pattern "from __future__ import") l
+    idx = Array.findLastIndex isFuture lines
+  in
+    case idx of
+      Nothing -> "from .runtime import pypurs_export\n" <> src
+      Just i ->
+        let
+          before = Array.take (i + 1) lines
+          after = Array.drop (i + 1) lines
+        in
+          String.joinWith "\n" (before <> [ "from .runtime import pypurs_export" ] <> after)
 
 emitSharedOutputs
   :: GenerateConfig -> Boolean -> Boolean -> Array ModuleOutcome -> Effect Unit

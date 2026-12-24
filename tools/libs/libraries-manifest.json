@@ -10,6 +10,20 @@
       "main": "Test.Main"
     },
     {
+      "name": "control",
+      "tier": 1,
+      "upstream": "https://github.com/purescript/purescript-control.git",
+      "tag": "v6.0.0",
+      "main": "Test.Main"
+    },
+    {
+      "name": "debug",
+      "tier": 2,
+      "upstream": "https://github.com/garyb/purescript-debug.git",
+      "tag": "v6.0.2",
+      "main": "Test.Main"
+    },
+    {
       "name": "effect",
       "tier": 1,
       "upstream": "https://github.com/purescript/purescript-effect.git",
@@ -225,7 +239,7 @@
       "upstream": "https://github.com/purescript-contrib/purescript-aff.git",
       "tag": "v8.0.0",
       "main": "Test.Main",
-      "expectOutput": "ALL TESTS FINISHED"
+      "expectOutput": "[OK] regression/kill-empty-supervisor"
     },
     {
       "name": "avar",

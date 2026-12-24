@@ -14,6 +14,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Pypurs.Foreign.Scan (PyFfiFileInfo, PyFfiKind(..))
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyIdent(..), PyStmt(..))
+import Pypurs.PyAst.Names (isPythonReserved)
 import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Qualified(..))
 
@@ -237,7 +238,11 @@ emitAffBridge ident pyName n =
     plainExport ident (if n == 0 then affCall else mkCurriedLambda params affCall)
 
 ffiRef :: String -> PyExpr
-ffiRef pyName = PyAttr (PyRaw RN.foreignImportAlias) pyName
+ffiRef pyName =
+  if isPythonReserved pyName then
+    PyCall (PyRaw "getattr") [ PyRaw RN.foreignImportAlias, PyStr pyName ]
+  else
+    PyAttr (PyRaw RN.foreignImportAlias) pyName
 
 localVar :: PyIdent -> PyExpr
 localVar id_ = PyVar (Qualified Nothing id_)

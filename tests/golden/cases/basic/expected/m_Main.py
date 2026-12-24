@@ -16,10 +16,9 @@ Just = (lambda _f0: _Ctor_Just(_f0))
 def unwrapOr_u(fallback, m):
     if (type(m) is _Ctor_Nothing):
         return fallback
-    elif (type(m) is _Ctor_Just):
+    if (type(m) is _Ctor_Just):
         return (m)._0
-    else:
-        return _rt.fail()
+    return _rt.fail()
 unwrapOr = (lambda fallback: (lambda m: unwrapOr_u(fallback, m)))
 def recordUpdate(r):
     return {**r, "label": "done"}

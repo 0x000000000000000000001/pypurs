@@ -27,12 +27,13 @@ const MANIFEST = JSON.parse(
 );
 
 function parseArgs(argv) {
-  const opts = { all: false, tier: null, pkgs: [], dev: false, jsHost: false };
+  const opts = { all: false, tier: null, pkgs: [], dev: false, jsHost: false, keepTmp: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--all') opts.all = true;
     else if (a === '--dev') opts.dev = true;
     else if (a === '--js') opts.jsHost = true;
+    else if (a === '--keep-tmp') opts.keepTmp = true;
     else if (a === '--tier' && i + 1 < argv.length) opts.tier = Number(argv[++i]);
     else if (!a.startsWith('-')) opts.pkgs.push(a);
     else throw new Error(`Unknown option: ${a}`);
@@ -40,8 +41,11 @@ function parseArgs(argv) {
   return opts;
 }
 
-function readPackageDeps(pkgDir) {
-  // Prefer spago.yaml if present, else parse purs.json or spago.dhall
+function stripPursPrefix(name) {
+  return name.startsWith('purescript-') ? name.slice('purescript-'.length) : name;
+}
+
+function readPackageDeps(pkgDir, pkgName) {
   const yamlPath = path.join(pkgDir, 'spago.yaml');
   if (fs.existsSync(yamlPath)) {
     const text = fs.readFileSync(yamlPath, 'utf8');
@@ -54,13 +58,34 @@ function readPackageDeps(pkgDir) {
   const pursJsonPath = path.join(pkgDir, 'purs.json');
   if (fs.existsSync(pursJsonPath)) {
     const pj = JSON.parse(fs.readFileSync(pursJsonPath, 'utf8'));
-    const deps = Object.keys(pj.dependencies || {});
-    return { kind: 'generated', name: pj.name, deps };
+    const deps = Object.keys(pj.dependencies || {}).filter((d) => d !== pkgName);
+    const testDeps = extractTestDepsFromDhall(pkgDir).filter((d) => d !== pkgName);
+    return { kind: 'generated', name: pj.name || pkgName, deps, testDeps };
+  }
+  const bowerPath = path.join(pkgDir, 'bower.json');
+  if (fs.existsSync(bowerPath)) {
+    const bw = JSON.parse(fs.readFileSync(bowerPath, 'utf8'));
+    const deps = Object.keys(bw.dependencies || {})
+      .map(stripPursPrefix)
+      .filter((d) => d !== pkgName);
+    const devDeps = Object.keys(bw.devDependencies || {})
+      .map(stripPursPrefix)
+      .filter((d) => d !== pkgName && !deps.includes(d));
+    const dhallTestDeps = extractTestDepsFromDhall(pkgDir).filter(
+      (d) => d !== pkgName && !deps.includes(d),
+    );
+    return {
+      kind: 'generated',
+      name: pkgName,
+      deps,
+      testDeps: [...new Set([...devDeps, ...dhallTestDeps])],
+    };
   }
   return {
     kind: 'generated',
-    name: path.basename(pkgDir).replace(/^pypurs-/, ''),
-    deps: ['prelude'],
+    name: pkgName,
+    deps: pkgName === 'prelude' ? [] : ['prelude'],
+    testDeps: extractTestDepsFromDhall(pkgDir).filter((d) => d !== pkgName),
   };
 }
 
@@ -87,15 +112,17 @@ function testPackage(pkg, pythons, opts) {
   // 2. Build an isolated test workspace referencing all local pypurs-* packages
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `pypurs-lib-${pkg.name}-`));
   try {
-    const info = readPackageDeps(dir);
+    const info = readPackageDeps(dir, pkg.name);
     let pkgSection;
     if (info.kind === 'yaml') {
       pkgSection = info.pkgSection;
     } else {
-      const testDeps = extractTestDepsFromDhall(dir);
-      const depLines = info.deps.map((d) => `    - ${d}`).join('\n');
-      const testDepLines = testDeps.map((d) => `    - ${d}`).join('\n');
-      pkgSection = `package:\n  name: ${info.name}\n  dependencies:\n${depLines || '    []'}\n  test:\n    main: ${pkg.main}\n    dependencies:\n${testDepLines || '    []'}`;
+      const testDeps = info.testDeps || [];
+      const depBlock =
+        info.deps.length > 0 ? '\n' + info.deps.map((d) => `    - ${d}`).join('\n') : ' []';
+      const testDepBlock =
+        testDeps.length > 0 ? '\n' + testDeps.map((d) => `      - ${d}`).join('\n') : ' []';
+      pkgSection = `package:\n  name: ${info.name}\n  dependencies:${depBlock}\n  test:\n    main: ${pkg.main}\n    dependencies:${testDepBlock}`;
     }
 
     fs.symlinkSync(path.join(dir, 'src'), path.join(tmp, 'src'));
@@ -103,7 +130,7 @@ function testPackage(pkg, pythons, opts) {
       fs.symlinkSync(path.join(dir, 'test'), path.join(tmp, 'test'));
     }
 
-    const extraYaml = buildWorkspaceExtraPackagesYaml();
+    const extraYaml = buildWorkspaceExtraPackagesYaml({}, [pkg.name]);
     const spagoYaml = `${pkgSection}\n\nworkspace:\n  packageSet:\n    registry: ${MANIFEST.packageSet}\n  extraPackages:\n${extraYaml}\n`;
     fs.writeFileSync(path.join(tmp, 'spago.yaml'), spagoYaml, 'utf8');
 
@@ -128,11 +155,13 @@ function testPackage(pkg, pythons, opts) {
       const outMod = execFileSync(py.bin, [modEntry], {
         cwd: tmp,
         encoding: 'utf8',
+        stdio: 'pipe',
         timeout: 60_000,
       });
       const outBundle = execFileSync(py.bin, [bundleEntry], {
         cwd: tmp,
         encoding: 'utf8',
+        stdio: 'pipe',
         timeout: 60_000,
       });
       if (pkg.expectOutput) {
@@ -145,7 +174,11 @@ function testPackage(pkg, pythons, opts) {
       }
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    if (opts.keepTmp) {
+      console.log(`  kept tmp: ${tmp}`);
+    } else {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
 }
 
@@ -175,7 +208,8 @@ for (const pkg of targets) {
     passed++;
     console.log(`  PASS  pypurs-${pkg.name} (${Date.now() - t0} ms)`);
   } catch (err) {
-    failed.push({ name: pkg.name, error: err.stderr?.toString() || err.message });
+    const out = [err.stdout?.toString(), err.stderr?.toString()].filter(Boolean).join('\n');
+    failed.push({ name: pkg.name, error: out || err.message });
     console.error(`  FAIL  pypurs-${pkg.name}: ${err.message}`);
   }
 }

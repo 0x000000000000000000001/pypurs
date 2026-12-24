@@ -59,10 +59,12 @@ export function listLocalPypursLibs() {
   return libs;
 }
 
-export function buildWorkspaceExtraPackagesYaml(extraOverrides = {}) {
+export function buildWorkspaceExtraPackagesYaml(extraOverrides = {}, excludeNames = []) {
+  const exclude = new Set(excludeNames);
   const libs = { ...listLocalPypursLibs(), ...extraOverrides };
   const lines = [];
   for (const name of Object.keys(libs).sort()) {
+    if (exclude.has(name)) continue;
     lines.push(`    ${name}:`);
     lines.push(`      path: ${JSON.stringify(libs[name])}`);
   }

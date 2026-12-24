@@ -30,6 +30,7 @@ import Pypurs.CodeGen.Convert.Env
   , localVar
   )
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyIdent(..), PyStmt(..))
+import Pypurs.PyAst.Names (escapeIdent)
 import PureScript.Backend.Optimizer.Codegen.Tco
   ( TcoAnalysis(..)
   , TcoExpr(..)
@@ -39,7 +40,7 @@ import PureScript.Backend.Optimizer.Codegen.Tco
   , TcoScope
   )
 import PureScript.Backend.Optimizer.Codegen.Tco as Tco
-import PureScript.Backend.Optimizer.CoreFn (Ident(..))
+import PureScript.Backend.Optimizer.CoreFn (Ident)
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 
 toTcoBinding :: Ident -> TcoExpr -> Maybe TcoBinding
@@ -200,10 +201,10 @@ codegenTcoJump pop args =
     tagStmts <> argStmts <> [ PyContinue ]
 
 tcoArgIdent :: Ident -> Int -> PyIdent
-tcoArgIdent (Ident base) ix = PyGenIdent ("_tco_a_" <> base <> "_" <> show ix)
+tcoArgIdent base ix = PyGenIdent ("_tco_a_" <> escapeIdent base <> "_" <> show ix)
 
 tcoTagIdent :: Ident -> PyIdent
-tcoTagIdent (Ident base) = PyGenIdent ("_tco_tag_" <> base)
+tcoTagIdent base = PyGenIdent ("_tco_tag_" <> escapeIdent base)
 
 chainIfs :: Array (Tuple PyExpr (Array PyStmt)) -> PyStmt
 chainIfs branches =

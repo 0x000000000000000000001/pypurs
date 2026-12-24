@@ -12,15 +12,14 @@ import Data.Array.NonEmpty as NonEmptyArray
 import Data.Foldable (any, fold, foldl, foldr)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
-import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..), fst, snd, uncurry)
+import Pypurs.CodeGen.Convert.Bindings (emitTopClassified, emitTopLazy)
 import Pypurs.CodeGen.Convert.Env
   ( CodegenEnv(..)
   , CodegenOptions
   , CodegenRef(..)
-  , CodegenRefType(..)
   , CodegenResult
   , CtorMetaMap
   , FnArityMap
@@ -30,9 +29,7 @@ import Pypurs.CodeGen.Convert.Env
   , asTcoMutualIdent
   , asUncurriedIdent
   , boundTopLevel
-  , effectMode
   , extractModuleCtors
-  , freshNames
   , lazyTopLevel
   , localVar
   , pureMode
@@ -46,14 +43,13 @@ import Pypurs.CodeGen.Convert.Env
   , defaultCodegenOptions
   , extractModuleCtors
   ) as Env
-import Pypurs.CodeGen.Convert.Expr (classifyFn, codegenBlockStatements, codegenExpr, isLazyBinding)
+import Pypurs.CodeGen.Convert.Expr (classifyFn, codegenBlockStatements, isLazyBinding)
 import Pypurs.CodeGen.Convert.Tco (codegenTcoMutualLoop, hasInnerTcoJoin, toTcoBindings)
 import Pypurs.CodeGen.Normalize (normalizeGroup)
 import Pypurs.Foreign.Bridge (bridgeForeignExport)
 import Pypurs.Foreign.Scan (PyFfiFileInfo)
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyStmt(..), collectStmtsUsage)
-import Pypurs.RuntimeNames as RN
-import PureScript.Backend.Optimizer.Codegen.Tco (TcoExpr(..), TcoRef(..))
+import PureScript.Backend.Optimizer.Codegen.Tco (TcoExpr, TcoRef(..))
 import PureScript.Backend.Optimizer.Codegen.Tco as Tco
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn
@@ -65,7 +61,6 @@ import PureScript.Backend.Optimizer.CoreFn
   , ReExport(..)
   )
 import PureScript.Backend.Optimizer.Semantics (CtorMeta, DataTypeMeta, NeutralExpr)
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 
 codegenModule
   :: CodegenOptions
@@ -275,11 +270,20 @@ codegenTopRecNonTco env curMod rawBindings bindings'' =
       (\acc c -> maybe acc (\conv -> registerTopWorker c.ident conv acc) c.conv)
       envLazy
       classified
-    strictStmts = classified >>= \c -> emitTopClassified envReg c.ident c.expr c.conv
-    lazyStmts = part.no >>= \(Tuple id_ ex) -> emitTopLazy envReg id_ ex
+    strictAcc = foldl
+      ( \acc c ->
+          let
+            r = emitTopClassified acc.env c.ident c.expr c.conv
+          in
+            { env: r.env, stmts: acc.stmts <> r.stmts }
+      )
+      { env: envReg, stmts: [] }
+      classified
+    strictStmts = strictAcc.stmts
+    lazyStmts = part.no >>= \(Tuple id_ ex) -> emitTopLazy strictAcc.env id_ ex
     lazyInits = map
       ( \(Tuple id_ _) -> PyAssign (localVar (PyUserIdent id_))
-          (PyCall (localVar (PyUserIdent id_)) [])
+          (PyCall (localVar (PySuffixedIdent id_ "lazy")) [])
       )
       part.no
     newWorkers = Array.mapMaybe (\c -> workerIdentFor c.ident <$> c.conv) classified
@@ -287,9 +291,12 @@ codegenTopRecNonTco env curMod rawBindings bindings'' =
       (\m c -> maybe m (\conv -> Map.insert (Qualified (Just curMod) c.ident) conv m) c.conv)
       Map.empty
       classified
+    CodegenEnv strictBoundEnv = strictAcc.env
+    CodegenEnv origEnv = env
+    envBase = CodegenEnv origEnv { bound = strictBoundEnv.bound }
     envOut = foldl
       (\acc c -> maybe acc (\conv -> registerTopWorker c.ident conv acc) c.conv)
-      env
+      envBase
       classified
   in
     { env: envOut
@@ -303,73 +310,13 @@ codegenTopSingle curMod acc (Tuple ident expr) =
   let
     tcoExpr = Tco.analyze [] expr
     conv = classifyFn tcoExpr
-    stmts' = emitTopClassified acc.env ident tcoExpr conv
-    env' = maybe acc.env (\c -> registerTopWorker ident c acc.env) conv
+    r = emitTopClassified acc.env ident tcoExpr conv
+    env' = maybe r.env (\c -> registerTopWorker ident c r.env) conv
     workers' = maybe acc.workers (\c -> Array.snoc acc.workers (workerIdentFor ident c)) conv
     arities' = maybe acc.arities (\c -> Map.insert (Qualified (Just curMod) ident) c acc.arities)
       conv
   in
-    { env: env', stmts: acc.stmts <> stmts', workers: workers', arities: arities' }
-
-emitTopClassified :: CodegenEnv -> Ident -> TcoExpr -> Maybe FnConv -> Array PyStmt
-emitTopClassified env ident rawExpr conv =
-  let
-    tcoExpr = peelTyped rawExpr
-  in
-    case conv of
-      Just (FnPureUncurried _) | TcoExpr _ (Abs args body) <- tcoExpr ->
-        let
-          res = freshNames RefStrict env args
-          pyParams = map PyUserIdent (NonEmptyArray.toArray res.value)
-          bodyStmts = codegenBlockStatements pureMode res.accum body
-          workerId = asUncurriedIdent ident
-          workerDef = PyDef { name: workerId, params: pyParams, body: ensureNonEmpty bodyStmts }
-          curried = foldr (\p acc -> PyLambda [ p ] acc)
-            (PyCall (localVar workerId) (map localVar pyParams))
-            pyParams
-        in
-          [ workerDef, PyAssign (localVar (PyUserIdent ident)) curried ]
-      Just (FnEffectDirect _) | TcoExpr _ (Abs args body) <- tcoExpr ->
-        let
-          res = freshNames RefStrict env args
-          pyParams = map PyUserIdent (NonEmptyArray.toArray res.value)
-          bodyStmts = codegenBlockStatements effectMode res.accum body
-          workerId = asEffectIdent ident
-          workerDef = PyDef { name: workerId, params: pyParams, body: ensureNonEmpty bodyStmts }
-          thunk = PyLambda [] (PyCall (localVar workerId) (map localVar pyParams))
-          curried = foldr (\p acc -> PyLambda [ p ] acc) thunk pyParams
-        in
-          [ workerDef, PyAssign (localVar (PyUserIdent ident)) curried ]
-      _ -> case tcoExpr of
-        TcoExpr _ (CtorDef _ _ tag []) ->
-          [ PyAssign (localVar (PyUserIdent ident)) (PyCall (localVar (PyCtorIdent tag)) []) ]
-        TcoExpr _ (Abs args body) | [ param ] <- NonEmptyArray.toArray args ->
-          let
-            res = freshNames RefStrict env [ param ]
-            pyParams = map PyUserIdent res.value
-            bodyStmts = codegenBlockStatements pureMode res.accum body
-          in
-            [ PyDef { name: PyUserIdent ident, params: pyParams, body: ensureNonEmpty bodyStmts } ]
-        _ ->
-          let
-            r = codegenExpr env tcoExpr
-          in
-            r.stmts <> [ PyAssign (localVar (PyUserIdent ident)) r.expr ]
-
-peelTyped :: TcoExpr -> TcoExpr
-peelTyped = case _ of
-  TcoExpr _ (Typed _ inner) -> peelTyped inner
-  other -> other
-
-emitTopLazy :: CodegenEnv -> Ident -> TcoExpr -> Array PyStmt
-emitTopLazy env ident expr =
-  let
-    initId = PySuffixedIdent ident "init"
-    body = codegenBlockStatements pureMode env expr
-    initDef = PyDef { name: initId, params: [], body: ensureNonEmpty body }
-    bindCall = PyRuntimeCall RN.bindingHelper [ PyStr (unwrap ident), localVar initId ]
-  in
-    [ initDef, PyAssign (localVar (PyUserIdent ident)) bindCall ]
+    { env: env', stmts: acc.stmts <> r.stmts, workers: workers', arities: arities' }
 
 dedupReExports :: Set Ident -> Array ReExport -> Array { mod :: ModuleName, ident :: Ident }
 dedupReExports seen0 reExports =
@@ -393,6 +340,3 @@ isPublicPyIdent opts = case _ of
   PySuffixedIdent id_ _ -> isPublic opts id_
   PyUserIdent id_ -> isPublic opts id_
   _ -> true
-
-ensureNonEmpty :: Array PyStmt -> Array PyStmt
-ensureNonEmpty stmts = if Array.null stmts then [ PyPass ] else stmts

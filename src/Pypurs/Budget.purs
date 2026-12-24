@@ -7,6 +7,7 @@ module Pypurs.Budget
   , maxInlineBodyNodes
   , maxSpecArity
   , maxWatchPollMs
+  , maxNestingDepth
   ) where
 
 defaultRewriteLimit :: Int
@@ -29,3 +30,8 @@ maxSpecArity = 8
 
 maxWatchPollMs :: Int
 maxWatchPollMs = 150
+
+-- | Maximum Python statement nesting depth before LambdaLift hoists nested `def`s
+-- | to module top-level (CPython hard parser limit is MAXINDENT = 100).
+maxNestingDepth :: Int
+maxNestingDepth = 16

@@ -17,7 +17,6 @@ def sumTo_u(n, acc):
         acc = _tco_a__tco_sumTo_1
         if lteInt_u(n, 0):
             return acc
-        else:
-            (_tco_a__tco_sumTo_0, _tco_a__tco_sumTo_1) = (subInt_u(n, 1), addInt_u(acc, n))
-            continue
+        (_tco_a__tco_sumTo_0, _tco_a__tco_sumTo_1) = (subInt_u(n, 1), addInt_u(acc, n))
+        continue
 sumTo = (lambda _c0: (lambda _c1: sumTo_u(_c0, _c1)))

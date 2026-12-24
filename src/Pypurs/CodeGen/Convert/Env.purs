@@ -59,6 +59,7 @@ import Data.String as String
 import Data.Traversable (class Traversable, Accum, mapAccumL)
 import Data.Tuple (Tuple(..))
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyModule)
+import Pypurs.PyAst.Names (escapeIdent)
 import PureScript.Backend.Optimizer.Codegen.Tco
   ( LocalRef
   , TcoExpr
@@ -294,7 +295,7 @@ asEffectIdent id_ = PySuffixedIdent id_ "e"
 
 asTcoMutualIdent :: NonEmptyArray Ident -> Ident
 asTcoMutualIdent ids =
-  Ident ("_tco_" <> String.joinWith "_" (map unwrap (NonEmptyArray.toArray ids)))
+  Ident ("_tco_" <> String.joinWith "_" (map escapeIdent (NonEmptyArray.toArray ids)))
 
 workerIdentFor :: Ident -> FnConv -> PyIdent
 workerIdentFor ident = case _ of
@@ -313,7 +314,7 @@ registerLocalWorker ref worker conv (CodegenEnv env) =
 codegenName :: CodegenName -> PyExpr
 codegenName (Tuple ident refType) = case refType of
   RefStrict -> localVar (PyUserIdent ident)
-  RefLazy -> PyCall (localVar (PyUserIdent ident)) []
+  RefLazy -> PyCall (localVar (PySuffixedIdent ident "lazy")) []
 
 localVar :: PyIdent -> PyExpr
 localVar id_ = PyVar (Qualified Nothing id_)

@@ -1,0 +1,96 @@
+-- | Python 3.12+ literal and operator formatting helpers.
+module Pypurs.Printer.Literals
+  ( printFloat
+  , printUnaryOp
+  , printBinaryOp
+  , pyStringLit
+  ) where
+
+import Prelude
+
+import Data.Array as Array
+import Data.Enum (fromEnum)
+import Data.Int (hexadecimal, toStringAs)
+import Data.Number as Number
+import Data.String as String
+import Data.String.CodePoints (CodePoint)
+import Data.String.CodePoints as SCP
+import Data.String.CodeUnits as SCU
+import Data.String.Pattern (Pattern(..))
+import Pypurs.PyAst (PyBinaryOp(..), PyUnaryOp(..))
+
+printFloat :: Number -> String
+printFloat x
+  | Number.isNaN x = "float('nan')"
+  | x == Number.infinity = "float('inf')"
+  | x == negate Number.infinity = "float('-inf')"
+  | x == 0.0 && (1.0 / x) < 0.0 = "(-0.0)"
+  | otherwise =
+      let
+        s = show x
+      in
+        if
+          String.contains (Pattern ".") s || String.contains (Pattern "e") s
+            || String.contains (Pattern "E") s then s
+        else s <> ".0"
+
+printUnaryOp :: PyUnaryOp -> String
+printUnaryOp = case _ of
+  PyNot -> "not "
+  PyNeg -> "-"
+  PyPos -> "+"
+  PyBitNot -> "~"
+
+printBinaryOp :: PyBinaryOp -> String
+printBinaryOp = case _ of
+  PyAdd -> "+"
+  PySub -> "-"
+  PyMul -> "*"
+  PyDiv -> "/"
+  PyFloorDiv -> "//"
+  PyMod -> "%"
+  PyEq -> "=="
+  PyNeq -> "!="
+  PyLt -> "<"
+  PyLte -> "<="
+  PyGt -> ">"
+  PyGte -> ">="
+  PyAnd -> "and"
+  PyOr -> "or"
+  PyBitAnd -> "&"
+  PyBitOr -> "|"
+  PyBitXor -> "^"
+  PyShl -> "<<"
+  PyShr -> ">>"
+  PyIs -> "is"
+  PyIsNot -> "is not"
+  PyIn -> "in"
+  PyNotIn -> "not in"
+
+pyStringLit :: String -> String
+pyStringLit s = "\"" <> String.joinWith "" (map escapePyCp (SCP.toCodePointArray s)) <> "\""
+
+escapePyCp :: CodePoint -> String
+escapePyCp cp =
+  let
+    code = fromEnum cp
+  in
+    case code of
+      92 -> "\\\\"
+      34 -> "\\\""
+      10 -> "\\n"
+      13 -> "\\r"
+      9 -> "\\t"
+      _
+        | code < 32 || code == 127 -> "\\x" <> padHex 2 code
+        | code >= 0xD800 && code <= 0xDFFF -> "\\u" <> padHex 4 code
+        | code > 0xFFFF -> "\\U" <> padHex 8 code
+        | otherwise -> SCP.singleton cp
+
+padHex :: Int -> Int -> String
+padHex width n =
+  let
+    h = toStringAs hexadecimal n
+    pad = max 0 (width - SCU.length h)
+  in
+    String.joinWith "" (Array.replicate pad "0") <> h
