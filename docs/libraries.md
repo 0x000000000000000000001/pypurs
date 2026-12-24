@@ -168,7 +168,7 @@ workspace:
       ref: 9e9aa3dd698cde73b1074a95431dbdb05c5ba230
     spec:
       git: https://github.com/0x000000000000000000001/pypurs-spec.git
-      ref: e57f48ab881d516cd693f62ede911e7d0d70c4af
+      ref: b46f73659c32b584ee6e4611eadf395be37136ca
     st:
       git: https://github.com/0x000000000000000000001/pypurs-st.git
       ref: dfe124dff4601e787b378bf2a0a768b3e278dac4
@@ -248,7 +248,7 @@ workspace:
 | `refs` | [pypurs-refs](https://github.com/0x000000000000000000001/pypurs-refs) | `8097b6a6f180` |
 | `run` | [pypurs-run](https://github.com/0x000000000000000000001/pypurs-run) | `fbc88715f478` |
 | `simple-json` | [pypurs-simple-json](https://github.com/0x000000000000000000001/pypurs-simple-json) | `9e9aa3dd698c` |
-| `spec` | [pypurs-spec](https://github.com/0x000000000000000000001/pypurs-spec) | `e57f48ab881d` |
+| `spec` | [pypurs-spec](https://github.com/0x000000000000000000001/pypurs-spec) | `b46f73659c32` |
 | `st` | [pypurs-st](https://github.com/0x000000000000000000001/pypurs-st) | `dfe124dff460` |
 | `strings` | [pypurs-strings](https://github.com/0x000000000000000000001/pypurs-strings) | `f1e8532c3f92` |
 | `strings-extra` | [pypurs-strings-extra](https://github.com/0x000000000000000000001/pypurs-strings-extra) | `9d524d8c12de` |

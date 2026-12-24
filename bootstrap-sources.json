@@ -227,7 +227,7 @@
     },
     "spec": {
       "url": "https://github.com/0x000000000000000000001/pypurs-spec.git",
-      "rev": "e57f48ab881d516cd693f62ede911e7d0d70c4af"
+      "rev": "b46f73659c32b584ee6e4611eadf395be37136ca"
     },
     "st": {
       "url": "https://github.com/0x000000000000000000001/pypurs-st.git",
