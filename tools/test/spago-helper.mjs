@@ -53,7 +53,7 @@ export function ensureSpagoEnv(rootDir = ROOT) {
   } else {
     fs.chmodSync(shimBin, 0o755);
   }
-  return { ...process.env, PATH: `${nodeBin}:${shimDir}:${process.env.PATH || ''}` };
+  return { ...process.env, PATH: `${shimDir}:${nodeBin}:${process.env.PATH || ''}` };
 }
 
 export function runSpagoFetch(cwd, rootDir = ROOT, timeout = 180000) {
