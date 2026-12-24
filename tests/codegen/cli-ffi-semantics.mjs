@@ -169,3 +169,21 @@ def printLine(msg: str) -> None:
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pypurs init normalizes mixed-case and punctuation directory names into valid Spago package names', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-init-norm-'));
+  const target = path.join(parent, 'My_App--Test_42');
+  try {
+    execFileSync('node', [jsBin, 'init', `${target}/`, '--force'], { stdio: 'pipe' });
+    const yaml = fs.readFileSync(path.join(target, 'spago.yaml'), 'utf8');
+    assert.match(yaml, /^  name: my-app-test-42$/m);
+    execFileSync('node', [jsBin, '--main', 'Main', '--quiet'], { cwd: target, stdio: 'pipe' });
+    const out = execFileSync(pythons[0], ['output/Main/main.py'], {
+      cwd: target,
+      encoding: 'utf8',
+    });
+    assert.equal(out.trim(), 'Hello from pypurs!');
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});

@@ -40,16 +40,17 @@ function parseArgs(argv) {
 }
 
 function ciWorkflow(pkg) {
-  const markerCheck = pkg.expectOutput
-    ? `
-      - name: Verify completion marker
+  const runBlock = pkg.expectOutput
+    ? `      - name: Run test suite (modular and bundle)
         run: |
-          python3 output/${pkg.main}/main.py | tee run.log
-          grep -Fq "${pkg.expectOutput}" run.log
-          python3 output/${pkg.main}/main.bundle.py | tee bundle.log
-          grep -Fq "${pkg.expectOutput}" bundle.log`
-    : `
-      - name: Run compiled test suite (modular + bundle)
+          for entry in output/${pkg.main}/main.py output/${pkg.main}/main.bundle.py; do
+            echo "::group::python3 $entry"
+            out=$(python3 "$entry")
+            printf '%s\\n' "$out"
+            echo "::endgroup::"
+            grep -qF ${JSON.stringify(pkg.expectOutput)} <<< "$out"
+          done`
+    : `      - name: Run test suite (modular and bundle)
         run: |
           python3 output/${pkg.main}/main.py
           python3 output/${pkg.main}/main.bundle.py`;
@@ -60,39 +61,81 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-\${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python: ['3.12', '3.13']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python \${{ matrix.python }}
+        uses: actions/setup-python@v5
         with:
-          python-version: \${{ matrix.python-version }}
+          python-version: \${{ matrix.python }}
+
       - name: Install ruff and pytest
-        run: pip install --quiet ruff pytest
-      - name: Lint and compile Python FFI files
+        run: python3 -m pip install --quiet ruff pytest
+
+      - name: Lint and syntax-check Python FFI files
         run: |
-          py_files=$(find src test -name '*.py' 2>/dev/null || true)
+          py_files=$(find src test -type f -name '*.py' 2>/dev/null || true)
           if [ -n "$py_files" ]; then
             ruff check $py_files
             python3 -m py_compile $py_files
           fi
+
       - name: Run direct Python FFI unit tests
         run: |
           if [ -f test/ffi.py ]; then
             pytest -q test/ffi.py
           fi
-      - name: Install pypurs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache Spago packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-\${{ runner.os }}-\${{ hashFiles('spago.yaml') }}
+          restore-keys: |
+            spago-\${{ runner.os }}-
+
+      - name: Install Spago and pypurs
         run: |
+          npm install -g spago@1.0.4
           curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Compile PureScript tests with pypurs
-        run: pypurs --spago-test --main ${pkg.main} --bundle${markerCheck}
+
+      - name: Fetch PureScript dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/purs-shim"
+          printf '#!/bin/sh\\necho 0.15.16\\n' > "$RUNNER_TEMP/purs-shim/purs"
+          chmod +x "$RUNNER_TEMP/purs-shim/purs"
+          PATH="$RUNNER_TEMP/purs-shim:$PATH" spago fetch
+
+      - name: Compile PureScript test suite
+        run: pypurs --spago-test --main ${pkg.main} --output output --bundle
+
+${runBlock}
 `;
 }
 
@@ -133,13 +176,15 @@ async function ensureRepo(pkg, originOwner) {
     }
   }
 
-  // Scaffold CI workflow if not already present
+  // Replace upstream workflows with the Python 3.12/3.13 pypurs CI workflow
   const wfDir = path.join(dest, '.github', 'workflows');
-  const wfPath = path.join(wfDir, 'ci.yml');
-  if (!fs.existsSync(wfPath)) {
-    fs.mkdirSync(wfDir, { recursive: true });
-    fs.writeFileSync(wfPath, ciWorkflow(pkg), 'utf8');
+  fs.mkdirSync(wfDir, { recursive: true });
+  for (const name of fs.readdirSync(wfDir)) {
+    if (/\.ya?ml$/i.test(name) && name !== 'ci.yml') {
+      fs.unlinkSync(path.join(wfDir, name));
+    }
   }
+  fs.writeFileSync(path.join(wfDir, 'ci.yml'), ciWorkflow(pkg), 'utf8');
 
   // Ensure .gitignore covers Python/pypurs outputs
   const giPath = path.join(dest, '.gitignore');

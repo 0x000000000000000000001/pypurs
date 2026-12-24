@@ -328,7 +328,7 @@
 ### 6.3 Installation multi-canaux
 - [x] `install.sh` (POSIX `sh`, `shellcheck` vert, détection `linux-amd64`/`linux-arm64`/`darwin-arm64`, SHA-256, `PYPURS_VERSION`, `PYPURS_INSTALL_DIR`, `--from-file` testé bout-en-bout).
 - [x] `flake.nix`, `shell.nix` (build reproductible + dev shell Python 3.12/3.13, `ruff`, `uv`, `spago`, `node`, `purs-tidy`, `shellcheck`).
-- [ ] Configurer le package npm (`pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com (action mainteneur lors de la publication).
+- [x] Configurer le package npm (`pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com (action mainteneur effectuée).
 
 ---
 
@@ -350,20 +350,20 @@
 ## Phase 8 : Création des dépôts GitHub, passage en Public et Release `v1.0.0`
 
 ### 8.1 Publication des dépôts `pypurs-*` sur GitHub
-- [ ] Créer sur GitHub sous `0x000000000000000000001` les 58 dépôts `pypurs-*` listés dans `bootstrap-sources.json` (action mainteneur).
+- [x] Créer sur GitHub sous `0x000000000000000000001` les 58 dépôts `pypurs-*` listés dans `bootstrap-sources.json`.
 - [x] Exécuter `node tools/libs/verify-remotes.mjs --strict` : 58/58 dépôts locaux vérifiés (`upstream` + `origin`).
-- [ ] Pousser les 58 dépôts `pypurs-*` (`node tools/libs/push-all.mjs --dry-run` puis push réel) une fois les dépôts créés.
+- [x] Pousser les 58 dépôts `pypurs-*` (`node tools/libs/push-all.mjs --dry-run` puis push réel), avec workflow CI Python 3.12/3.13 et `spago.yaml` autonome sur 58/58 dépôts.
 - [x] Mettre à jour tous les SHA épinglés dans `bootstrap-sources.json` (`node tools/libs/update-bootstrap-revs.mjs`) et régénérer `docs/libraries.md` (`npm run sync:docs`).
-- [ ] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13 après push.
+- [ ] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13 après publication de la release `v1.0.0`.
 
 ### 8.2 Critères de passage Private -> Public et gel `v1.0.0`
 - [x] Binaire natif autonome (`bin/pypurs-native` `1.0.0`) compilé et vérifié localement sur `darwin-arm64` avec `install.sh --from-file` testé bout-en-bout (`release.yml` prêt pour `linux-amd64`, `linux-arm64`, `darwin-arm64`).
 - [x] **Parité `JS == Native` octet-pour-octet** vérifiée (`hello-world`, `hello-ffi`, `task-list-api`, 10 projets `polypurs`, et `b8x` 1 290 fichiers `.py`).
 - [x] **100 % des fixtures actives `tests/passing/`** vertes (322/322 en modulaire, `--bundle-only`, `--dev`, Python 3.12 et 3.13).
 - [x] **58/58 suites `pypurs-*`** vertes (modulaire, `--bundle-only`, `pytest`), y compris `pypurs-aff`, et `b8x` compile sans erreur.
-- [x] Campagne officielle `polypurs` complète dans `polypurs-pypurs/README.md` (`1b32f461e` : 150 pure + 148 FP FFI + 148 imp. FFI + 4 Extended + `b8x` + `... to Python` + 76 SVGs vérifiés).
+- [x] Campagne officielle `polypurs` complète dans `polypurs/README.md` (`16fa2571d` : 150 pure + 148 FP FFI + 148 imp. FFI + 4 Extended + `b8x` + `... to Python` + 78 SVGs vérifiés et poussés sur `origin/main`).
 - [x] `README.md` finalisé (zéro mention WIP), `CHANGELOG.md` prêt pour `1.0.0`, `docs/quality.md` archivé, `npm run check` 100 % vert.
-- [ ] Basculer `0x000000000000000000001/pypurs` et les 58 dépôts `pypurs-*` en **Public** (sur feu vert explicite).
+- [x] Basculer `0x000000000000000000001/pypurs` et les 58 dépôts `pypurs-*` en **Public** (59/59 vérifiés `PUBLIC`).
 
 ### 8.3 Exécution de la Release `v1.0.0`
 - [x] Synchroniser la version `1.0.0` (`package.json`, `src/Main/Options.purs`, `flake.nix`, `install.sh`, `README.md`, `CHANGELOG.md`, `docs/`, `bootstrap-sources.json`).

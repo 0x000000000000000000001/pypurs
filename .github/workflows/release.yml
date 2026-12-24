@@ -167,7 +167,7 @@ jobs:
         if: matrix.target == 'linux-amd64'
         run: |
           npm pack --ignore-scripts --pack-destination dist
-          tarball="$(ls dist/*.tgz | head -n 1 | xargs basename)"
+          tarball="pypurs-${{ steps.ver.outputs.version }}.tgz"
           test -f "dist/${tarball}"
           (
             cd dist
@@ -187,7 +187,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            pypurs/pypurs/dist/*.tgz
+            pypurs/pypurs/dist/pypurs-${{ steps.ver.outputs.version }}.tgz
             pypurs/pypurs/dist/pypurs-${{ steps.ver.outputs.version }}-npm-SHA256SUMS
 
       - name: Upload release asset (${{ matrix.target }})

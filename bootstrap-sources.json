@@ -31,235 +31,235 @@
   "libraries": {
     "aff": {
       "url": "https://github.com/0x000000000000000000001/pypurs-aff.git",
-      "rev": "9418d2faa76adb58d1ec768a0a2289a0b73a948e"
+      "rev": "88bbe67f20d39d5e03f5291d6bc75cbe4c73970b"
     },
     "argonaut-core": {
       "url": "https://github.com/0x000000000000000000001/pypurs-argonaut-core.git",
-      "rev": "43989a015b04eff1bd389bcc7d3c45f53353c1e4"
+      "rev": "b4cba87522a6fbb073edf1707dd02f12ee056435"
     },
     "arraybuffer-types": {
       "url": "https://github.com/0x000000000000000000001/pypurs-arraybuffer-types.git",
-      "rev": "9cb36f46e4bfa643a8655cecd7185a20af20aa87"
+      "rev": "ce44588f3f1e92d30cf28d4b69f91a365419b61a"
     },
     "arrays": {
       "url": "https://github.com/0x000000000000000000001/pypurs-arrays.git",
-      "rev": "8a93bc6dbe7d83793b2af220972e962239910eaa"
+      "rev": "a8e492c2a517a8b013db7b925a642e35034540de"
     },
     "assert": {
       "url": "https://github.com/0x000000000000000000001/pypurs-assert.git",
-      "rev": "0f636aa6c6e81bc6329db53cf3cc7c67fea973d5"
+      "rev": "3dec3d3c77567cf7fef29ec2528e796128291a25"
     },
     "avar": {
       "url": "https://github.com/0x000000000000000000001/pypurs-avar.git",
-      "rev": "5385ecfe3e14f8ff9ec27b368fe7ceb96595cfc8"
+      "rev": "12efba43ea93bdb1d5f4c54120e47413d566d711"
     },
     "catenable-lists": {
       "url": "https://github.com/0x000000000000000000001/pypurs-catenable-lists.git",
-      "rev": "d36783ce0a48f57310e4b12d176f7028187688d2"
+      "rev": "19db9951eb04f488385743606fc2acee0921b869"
     },
     "console": {
       "url": "https://github.com/0x000000000000000000001/pypurs-console.git",
-      "rev": "334f1404abf936c43009ab65ac563662fd44ac5c"
+      "rev": "eda1c4eb48693f84973c876434db0c6272073194"
     },
     "control": {
       "url": "https://github.com/0x000000000000000000001/pypurs-control.git",
-      "rev": "81fe4126f3262acb1d9c1e26913f997b3c7936b0"
+      "rev": "ca8f36a095e11366f6575d97002cf85c26e24ecf"
     },
     "datetime": {
       "url": "https://github.com/0x000000000000000000001/pypurs-datetime.git",
-      "rev": "d9961cb1e1dee51fc9834b25d59fdd9714462711"
+      "rev": "c9b2708c33693a6727c3b22cb227bdcbe98a8d1b"
     },
     "debug": {
       "url": "https://github.com/0x000000000000000000001/pypurs-debug.git",
-      "rev": "d1c5c02c816c6fbb6a856d111401f1ab92a3cf73"
+      "rev": "ea8c31ac3fd91e82781ba7e8875944ce2d86a885"
     },
     "effect": {
       "url": "https://github.com/0x000000000000000000001/pypurs-effect.git",
-      "rev": "179e4a6975e87c1039025c48a9d8b2fdf6d71d28"
+      "rev": "58908ee84fe13bd89ef749df6c9234296e77ba9b"
     },
     "enums": {
       "url": "https://github.com/0x000000000000000000001/pypurs-enums.git",
-      "rev": "aaf74ec063bc5ca9ef039b192666dee1fd390a7e"
+      "rev": "68718ff10fb4f0a28a2416c12070d2aa079bd67c"
     },
     "exceptions": {
       "url": "https://github.com/0x000000000000000000001/pypurs-exceptions.git",
-      "rev": "e266808761dc3cc702474a91687b0026c7985914"
+      "rev": "dbd86e4816ea6a29665912c3a03d1099589f117f"
     },
     "foldable-traversable": {
       "url": "https://github.com/0x000000000000000000001/pypurs-foldable-traversable.git",
-      "rev": "96c92b028b1bf4cce8f9d1d7feb387b3c2b554f3"
+      "rev": "a6c4bc1e53ceb583cbf0da9d198c064b5f2049f9"
     },
     "foreign": {
       "url": "https://github.com/0x000000000000000000001/pypurs-foreign.git",
-      "rev": "385dc0659d02dd59009c55c7ba6148288a8bcdfd"
+      "rev": "77d7f0ddfcd2a8ec624b4c8e6b465308190815d6"
     },
     "foreign-object": {
       "url": "https://github.com/0x000000000000000000001/pypurs-foreign-object.git",
-      "rev": "1aac76e772b5ee5116b086245ba0f9f7b648196c"
+      "rev": "e0de8f30d85699b2bd9ee6a07649391dde3d15db"
     },
     "free": {
       "url": "https://github.com/0x000000000000000000001/pypurs-free.git",
-      "rev": "e84f9b9a94bd1bce4ba78152ee9f30180db363f9"
+      "rev": "bfd1ad9a448bdcf0ff00a75ca1be504c101619ce"
     },
     "functions": {
       "url": "https://github.com/0x000000000000000000001/pypurs-functions.git",
-      "rev": "b571d0e558d36b9c4abf4dd7a827767e9cab3d98"
+      "rev": "7ca20fe9820791d7b717c22c1c606fe4910db89f"
     },
     "integers": {
       "url": "https://github.com/0x000000000000000000001/pypurs-integers.git",
-      "rev": "b80202f1ee40f5da2e12876f5c19b4d5841ec22c"
+      "rev": "25ae9437de63f85fdf05c19063af42e6d979dc06"
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/pypurs-js-bigints.git",
-      "rev": "8f00b5ad627274128919595ebcbff07204e6fd16"
+      "rev": "c74ced7f6ab96861468889f061284c741ec4a93b"
     },
     "js-date": {
       "url": "https://github.com/0x000000000000000000001/pypurs-js-date.git",
-      "rev": "ee9cc25363fd5636b4aa5182b16558ae4e7797df"
+      "rev": "b8d7312497cd10d7572ebb4303911e4b9db760c6"
     },
     "js-promise": {
       "url": "https://github.com/0x000000000000000000001/pypurs-js-promise.git",
-      "rev": "7a65d01118767a76128e6dd81f6f78321011ee79"
+      "rev": "2acd9ce1d67d89f8f703f0753df28a575b0ad487"
     },
     "js-promise-aff": {
       "url": "https://github.com/0x000000000000000000001/pypurs-js-promise-aff.git",
-      "rev": "8173177d2d6d5868206120b0f1d4bede8475bb93"
+      "rev": "8314fb22740f4e4dcbdbdb9e405db23ae75379ee"
     },
     "js-uri": {
       "url": "https://github.com/0x000000000000000000001/pypurs-js-uri.git",
-      "rev": "45c07c3043960c9052ce50d7aade87890fa18b2e"
+      "rev": "f0ace04e5006c538d3fd22d7add1af033809d3cf"
     },
     "lazy": {
       "url": "https://github.com/0x000000000000000000001/pypurs-lazy.git",
-      "rev": "03e8684c44eac148ea2152b04ad75e1799bafd6c"
+      "rev": "555b1ce3108c483761b5bce8ee9e1fda62cd8b88"
     },
     "math": {
       "url": "https://github.com/0x000000000000000000001/pypurs-math.git",
-      "rev": "44859ee51dc392b2e8f15394991288522fc79136"
+      "rev": "7831df313691755066e7779df31497812a4629f6"
     },
     "node-buffer": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-buffer.git",
-      "rev": "c8b90e0fd8fbda675e44dedc3088b70abff9231c"
+      "rev": "fb9ec27c683a0e31c0e4f3ac2c1e84f062302ccd"
     },
     "node-child-process": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-child-process.git",
-      "rev": "745b95eb0f7aafc5bc87101ba744ba984c344ba4"
+      "rev": "346675c93976b5018d0957d6331000c4f4ff8303"
     },
     "node-event-emitter": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-event-emitter.git",
-      "rev": "972251cd0d9e32e5995d1aaf184ca4f03d606ad4"
+      "rev": "890fcd50ae8e308577939683c4419e6aaf4fd33e"
     },
     "node-fs": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-fs.git",
-      "rev": "83f0281208a9bb73da967bb5022a7be044940d68"
+      "rev": "79b24622cadc7460f7d3da3ded6a73e77f7a5601"
     },
     "node-http": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-http.git",
-      "rev": "6749408a6e6f344415d8395a4200da144fbc613a"
+      "rev": "37cc127123af6fdb53d0fac66408125f5e870c92"
     },
     "node-net": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-net.git",
-      "rev": "afd18a1583c573a014368d96f88ce74b2756aa60"
+      "rev": "51f4edfbadff70ca25deaa0dc0dfe7ecbdcd79a6"
     },
     "node-os": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-os.git",
-      "rev": "b9ccad9d09aeaf14a9a1dae1dbc88d73ef4d161a"
+      "rev": "b5c9a801586b3e8f256fb1f704ad26c916704e5f"
     },
     "node-path": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-path.git",
-      "rev": "d2814fb36996d8f835d6390b6cd7e52717c60a3f"
+      "rev": "0a429c96ea1bbf1fce698345c64390f714c3d33b"
     },
     "node-process": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-process.git",
-      "rev": "022899d035331b536756a481e4fd74ce658de9ad"
+      "rev": "7d919ae6266120fda860519d99102f89f23435ef"
     },
     "node-streams": {
       "url": "https://github.com/0x000000000000000000001/pypurs-node-streams.git",
-      "rev": "660eedac484c92eca3a216dccc1225e0912b1f24"
+      "rev": "84093ba5c6f8172bbcfde4b59498a52b30b7b2b2"
     },
     "now": {
       "url": "https://github.com/0x000000000000000000001/pypurs-now.git",
-      "rev": "cabefcca0f42ee17715ad253160dfef7535e4c80"
+      "rev": "89f604e9bf50894093e78518710972d9584279b3"
     },
     "nullable": {
       "url": "https://github.com/0x000000000000000000001/pypurs-nullable.git",
-      "rev": "5e08426d1ce10ddec74420014159d8ae3f71c9ac"
+      "rev": "1e6768e76daca34cc035304f5a557c7f77b71179"
     },
     "numbers": {
       "url": "https://github.com/0x000000000000000000001/pypurs-numbers.git",
-      "rev": "4b2e8ef9fc19bca977aefec3625055d40fa6aa33"
+      "rev": "14f90cb7020c49cc2600abb8bd715a5ce45d81e8"
     },
     "ordered-collections": {
       "url": "https://github.com/0x000000000000000000001/pypurs-ordered-collections.git",
-      "rev": "e7c52288f2aa7119f0da6407a4f52098a451dff5"
+      "rev": "46cc37eec3d09bde4513c4836fbfb6c20e0003f2"
     },
     "partial": {
       "url": "https://github.com/0x000000000000000000001/pypurs-partial.git",
-      "rev": "30bb692b1dce9e3a7fffbd5e7f7f37618364daf2"
+      "rev": "08a5c0bf8338d391daaf90db2373127746274b7f"
     },
     "prelude": {
       "url": "https://github.com/0x000000000000000000001/pypurs-prelude.git",
-      "rev": "f8b2d986df6859464c30812c602901d6f730cbd3"
+      "rev": "2cc4cecf4543a8f8677022a9a2b98b658c6c41a1"
     },
     "quickcheck": {
       "url": "https://github.com/0x000000000000000000001/pypurs-quickcheck.git",
-      "rev": "e1823fc1a93b432d4b5fe61447ab8085bcd13288"
+      "rev": "18f1d0fb20b9bd5b9746ba4ac41c7e0cd4e53078"
     },
     "random": {
       "url": "https://github.com/0x000000000000000000001/pypurs-random.git",
-      "rev": "e792fc8c0761fe4784f0300a76c6460d6af8fa3e"
+      "rev": "ede668e287d508691812f65970af5202c8ab3b65"
     },
     "record": {
       "url": "https://github.com/0x000000000000000000001/pypurs-record.git",
-      "rev": "17abd78c8be25b9ac55ed5930c093153d1e2a08d"
+      "rev": "7c6f670fe078da822a600a1668161d53fbb3dd68"
     },
     "refs": {
       "url": "https://github.com/0x000000000000000000001/pypurs-refs.git",
-      "rev": "8a2220cd429507741b36f63bc6cbc1b8031699f1"
+      "rev": "8097b6a6f18003f01e65260a4e73729ae9851b2d"
     },
     "run": {
       "url": "https://github.com/0x000000000000000000001/pypurs-run.git",
-      "rev": "4920d2ad09fe255b0ec60537d4ad32e46c2ea376"
+      "rev": "fbc88715f478c827b4abeb238c4f112990fc9157"
     },
     "simple-json": {
       "url": "https://github.com/0x000000000000000000001/pypurs-simple-json.git",
-      "rev": "625c02aa81c8e14a9576a1ee3ae40a6f9f0204ce"
+      "rev": "9e9aa3dd698cde73b1074a95431dbdb05c5ba230"
     },
     "spec": {
       "url": "https://github.com/0x000000000000000000001/pypurs-spec.git",
-      "rev": "70e78dac6266b913e9efda803c9c89f9fda08503"
+      "rev": "e57f48ab881d516cd693f62ede911e7d0d70c4af"
     },
     "st": {
       "url": "https://github.com/0x000000000000000000001/pypurs-st.git",
-      "rev": "22dce70b0d30ee68d37795c6e029883ccab6fde2"
+      "rev": "dfe124dff4601e787b378bf2a0a768b3e278dac4"
     },
     "strings": {
       "url": "https://github.com/0x000000000000000000001/pypurs-strings.git",
-      "rev": "315770966000b42b232cf0622491e5f1e13fcfab"
+      "rev": "f1e8532c3f92f9a0e83d00fd1d49769fa8e06cde"
     },
     "strings-extra": {
       "url": "https://github.com/0x000000000000000000001/pypurs-strings-extra.git",
-      "rev": "ee5db6908e9577f8a6bb9ecb5f4d55ea3f3613ff"
+      "rev": "9d524d8c12defdd2d11d03685f245a129069e7d6"
     },
     "unfoldable": {
       "url": "https://github.com/0x000000000000000000001/pypurs-unfoldable.git",
-      "rev": "6aa3ed5c04059dde508cbd3e44e07add4335a872"
+      "rev": "5cf7e7ed6e1d9a48f73363a8bd41f80e253f581f"
     },
     "unsafe-coerce": {
       "url": "https://github.com/0x000000000000000000001/pypurs-unsafe-coerce.git",
-      "rev": "ebc2c0aad0919633cbb7faf70b4ab4f5163ecf70"
+      "rev": "7e6b8b9559ea1818c066df41a96127b6e4b6fd05"
     },
     "uuid": {
       "url": "https://github.com/0x000000000000000000001/pypurs-uuid.git",
-      "rev": "cc410763cf2538f7e788b77e320a260872ae2f0d"
+      "rev": "d52676dd2519f4587c1eacaf6f4a63af10006bf1"
     },
     "variant": {
       "url": "https://github.com/0x000000000000000000001/pypurs-variant.git",
-      "rev": "6326121323ba770f690163440fba9279efd0e28b"
+      "rev": "1a2e92e5a588c04cc82563b2733c92fa8d56933c"
     },
     "yoga-json": {
       "url": "https://github.com/0x000000000000000000001/pypurs-yoga-json.git",
-      "rev": "cc314c3265c11c5b503029888e24ca5c18ff3024"
+      "rev": "437c4792552946c57f8d50457352d189a796e7ea"
     }
   }
 }

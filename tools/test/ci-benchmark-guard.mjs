@@ -31,6 +31,7 @@ import {
   parseCompileOutput,
   runCmd,
 } from './bench-guard-config.mjs';
+import { ensureSpagoEnv } from './spago-helper.mjs';
 
 const rootDir = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -105,6 +106,7 @@ pathlib.Path(${JSON.stringify(path.join(work, 'spago.yaml'))}).write_text(suite_
     const fetched = runCmd(fs.existsSync(spagoBin) ? spagoBin : 'spago', ['fetch'], {
       cwd: work,
       timeout: 180000,
+      env: ensureSpagoEnv(rootDir),
     });
     if (fetched.status !== 0) {
       throw new Error(`spago fetch failed:\n${fetched.stderr || fetched.stdout}`);

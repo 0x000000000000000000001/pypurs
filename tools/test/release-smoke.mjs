@@ -10,22 +10,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectPythons, linkSpagoCache, PYPURS_BIN, ROOT } from './spago-helper.mjs';
+import {
+  detectPythons,
+  linkSpagoCache,
+  resolvePypursBin,
+  ROOT,
+  runPypurs,
+  runSpagoFetch,
+} from './spago-helper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pythons = detectPythons();
+const binSpec = resolvePypursBin();
 const binJs = path.join(ROOT, 'bin/pypurs.js');
-const binNative = path.join(ROOT, 'bin/pypurs-native');
+const binNative = binSpec.isJs ? path.join(ROOT, 'bin/pypurs-native') : binSpec.binPath;
 
-const ver = execFileSync(PYPURS_BIN, ['--version'], { encoding: 'utf8' }).trim();
+const ver = runPypurs(binSpec, ['--version'], { encoding: 'utf8' }).trim();
 assert.match(ver, /^pypurs \d+\.\d+\.\d+/);
 console.log(`  PASS  --version (${ver})`);
 
 // 1. pypurs init end-to-end across Python 3.12+
 const tmpInit = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-smoke-init-'));
 try {
-  execFileSync(PYPURS_BIN, ['init', tmpInit, '--force'], { stdio: 'pipe' });
-  execFileSync(PYPURS_BIN, ['--main', 'Main', '--bundle'], { cwd: tmpInit, stdio: 'pipe' });
+  runPypurs(binSpec, ['init', tmpInit, '--force'], { stdio: 'pipe' });
+  runPypurs(binSpec, ['--main', 'Main', '--bundle'], { cwd: tmpInit, stdio: 'pipe' });
   for (const py of pythons) {
     const outMod = execFileSync(py.bin, ['output/Main/main.py'], {
       cwd: tmpInit,
@@ -38,7 +46,7 @@ try {
     assert.equal(outMod, outBun);
     assert.ok(outMod.trim().length > 0);
   }
-  if (fs.existsSync(binNative)) {
+  if (fs.existsSync(binJs) && fs.existsSync(binNative)) {
     execFileSync(
       'node',
       [
@@ -81,12 +89,8 @@ for (const [ex, expectStr] of [
         .replaceAll('../../../pypurs-', `${path.resolve(ROOT, '..')}/pypurs-`),
     );
     linkSpagoCache(tmp);
-    execFileSync('npx', ['spago', 'fetch'], {
-      cwd: tmp,
-      stdio: 'pipe',
-      env: { ...process.env, PATH: `${path.join(ROOT, 'node_modules/.bin')}:${process.env.PATH}` },
-    });
-    execFileSync(PYPURS_BIN, ['--spago', '--main', 'Main', '--bundle'], {
+    runSpagoFetch(tmp, ROOT);
+    runPypurs(binSpec, ['--spago', '--main', 'Main', '--bundle'], {
       cwd: tmp,
       stdio: 'pipe',
     });
@@ -106,5 +110,9 @@ for (const [ex, expectStr] of [
 }
 
 // 3. task-list-api HTTP CRUD test
-execFileSync('node', [path.join(ROOT, 'examples/task-list-api/test.mjs')], { stdio: 'inherit' });
+execFileSync(
+  'node',
+  [path.join(ROOT, 'examples/task-list-api/test.mjs'), '--bin', binSpec.binPath],
+  { stdio: 'inherit' },
+);
 console.log('Release smoke suite PASSED!');

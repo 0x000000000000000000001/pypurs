@@ -7,6 +7,7 @@ import {
   buildWorkspaceExtraPackagesYaml,
   linkSpagoCache,
   listLocalPypursLibs,
+  runSpagoFetch,
 } from './spago-helper.mjs';
 
 export const PASSING_DEPS = [
@@ -176,17 +177,7 @@ export const writeRunnerManifest = (workDir, rootDir) => {
   ].join('\n');
   fs.writeFileSync(path.join(workDir, 'spago.yaml'), spagoYaml);
   linkSpagoCache(workDir);
-  const fetched = spawnSync('npx', ['spago', 'fetch'], {
-    cwd: workDir,
-    encoding: 'utf8',
-    timeout: 180000,
-    env: { ...process.env, PATH: `${path.join(rootDir, 'node_modules/.bin')}:${process.env.PATH}` },
-  });
-  if (fetched.status !== 0) {
-    throw new Error(
-      `spago fetch failed in passing workspace:\n${fetched.stderr || fetched.stdout}`,
-    );
-  }
+  runSpagoFetch(workDir, rootDir);
 };
 
 export const warmMuCache = (baseDir, opts) => {

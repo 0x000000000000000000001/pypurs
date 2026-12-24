@@ -7,12 +7,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectPythons, linkSpagoCache, PYPURS_BIN, ROOT } from '../../tools/test/spago-helper.mjs';
+import {
+  detectPythons,
+  linkSpagoCache,
+  resolvePypursBin,
+  ROOT,
+  runPypurs,
+  runSpagoFetch,
+} from '../../tools/test/spago-helper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const py = detectPythons()[0].bin;
+const binSpec = resolvePypursBin();
 
 async function startServer(entry, dbPath) {
   return new Promise((resolve, reject) => {
@@ -88,12 +96,8 @@ async function runMode(label, args, entryRel) {
       .replaceAll('../../../pypurs-', `${path.resolve(ROOT, '..')}/pypurs-`);
     fs.writeFileSync(spagoPath, spago);
     linkSpagoCache(tmp);
-    execFileSync('npx', ['spago', 'fetch'], {
-      cwd: tmp,
-      stdio: 'pipe',
-      env: { ...process.env, PATH: `${path.join(ROOT, 'node_modules/.bin')}:${process.env.PATH}` },
-    });
-    execFileSync(PYPURS_BIN, ['--spago', '--main', 'Main', ...args], {
+    runSpagoFetch(tmp, ROOT);
+    runPypurs(binSpec, ['--spago', '--main', 'Main', ...args], {
       cwd: tmp,
       stdio: 'pipe',
     });

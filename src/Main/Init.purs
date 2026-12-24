@@ -63,10 +63,51 @@ parseInitArgs args = go 0 Nothing false
 
 sanitizePkgName :: String -> String
 sanitizePkgName dir =
-  if dir == "." || dir == "" then "pypurs-hello"
-  else case Array.last (String.split (String.Pattern "/") dir) of
-    Just base | base /= "" -> base
-    _ -> "pypurs-hello"
+  let
+    trimmed = stripTrailingSlashes dir
+  in
+    if trimmed == "." || trimmed == "" then "pypurs-hello"
+    else case Array.last (String.split (String.Pattern "/") trimmed) of
+      Just base | base /= "" ->
+        let
+          normalized = normalizeSpagoName base
+        in
+          if normalized == "" then "pypurs-hello" else normalized
+      _ -> "pypurs-hello"
+  where
+  stripTrailingSlashes s =
+    let
+      n = SCU.length s
+    in
+      if n > 0 && SCU.drop (n - 1) s == "/" then stripTrailingSlashes (SCU.take (n - 1) s)
+      else s
+
+  normalizeSpagoName raw =
+    let
+      chars = SCU.toCharArray (String.toLower raw)
+      mapped = map (\c -> if isSpagoIdentChar c then c else '-') chars
+      collapsed = collapseDashes mapped
+    in
+      SCU.fromCharArray (trimDashes collapsed)
+
+  isSpagoIdentChar c =
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+
+  collapseDashes cs =
+    Array.foldl
+      ( \acc c ->
+          if c == '-' && Array.last acc == Just '-' then acc
+          else Array.snoc acc c
+      )
+      []
+      cs
+
+  trimDashes cs =
+    let
+      noLead = Array.dropWhile (_ == '-') cs
+      noTrail = Array.reverse (Array.dropWhile (_ == '-') (Array.reverse noLead))
+    in
+      noTrail
 
 starterSpagoYaml :: String -> String
 starterSpagoYaml pkgName = String.joinWith "\n"

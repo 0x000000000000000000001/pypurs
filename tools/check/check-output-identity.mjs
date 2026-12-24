@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runSpagoFetch } from '../test/spago-helper.mjs';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -79,15 +80,7 @@ try {
         },
       );
       fs.writeFileSync(path.join(workCwd, 'spago.yaml'), rewritten, 'utf8');
-      const spagoBin = path.join(repoRoot, 'node_modules/.bin/spago');
-      execFileSync(fs.existsSync(spagoBin) ? spagoBin : 'spago', ['fetch'], {
-        cwd: workCwd,
-        stdio: 'pipe',
-        env: {
-          ...process.env,
-          PATH: `${path.join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}`,
-        },
-      });
+      runSpagoFetch(workCwd, repoRoot);
     }
   }
 

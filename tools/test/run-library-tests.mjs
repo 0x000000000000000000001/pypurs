@@ -19,6 +19,7 @@ import {
   ROOT,
   buildWorkspaceExtraPackagesYaml,
   detectPythons,
+  runSpagoFetch,
 } from './spago-helper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -164,11 +165,7 @@ function testPackage(pkg, pythons, opts) {
     fs.writeFileSync(path.join(tmp, 'spago.yaml'), spagoYaml, 'utf8');
 
     // Fetch dependencies via spago into temp workspace
-    execFileSync('npx', ['spago', 'fetch'], {
-      cwd: tmp,
-      stdio: 'pipe',
-      env: { ...process.env, PATH: `${path.join(ROOT, 'node_modules/.bin')}:${process.env.PATH}` },
-    });
+    runSpagoFetch(tmp, ROOT);
 
     const args = ['--spago-test', '--main', pkg.main, '--bundle'];
     if (opts.dev) args.push('--dev');

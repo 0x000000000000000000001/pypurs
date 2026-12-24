@@ -58,13 +58,13 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/pypurs-prelude.git
-      ref: f8b2d986df6859464c30812c602901d6f730cbd3
+      ref: 2cc4cecf4543a8f8677022a9a2b98b658c6c41a1
     effect:
       git: https://github.com/0x000000000000000000001/pypurs-effect.git
-      ref: 179e4a6975e87c1039025c48a9d8b2fdf6d71d28
+      ref: 58908ee84fe13bd89ef749df6c9234296e77ba9b
     console:
       git: https://github.com/0x000000000000000000001/pypurs-console.git
-      ref: 334f1404abf936c43009ab65ac563662fd44ac5c
+      ref: eda1c4eb48693f84973c876434db0c6272073194
 ```
 <!-- pypurs:libraries-spago:end -->
 
@@ -84,11 +84,11 @@ Clone the needed ports next to your project and reference them via `path:` in `s
 ```bash
 cd ..
 git clone https://github.com/0x000000000000000000001/pypurs-prelude.git
-git -C pypurs-prelude checkout --detach f8b2d986df6859464c30812c602901d6f730cbd3
+git -C pypurs-prelude checkout --detach 2cc4cecf4543a8f8677022a9a2b98b658c6c41a1
 git clone https://github.com/0x000000000000000000001/pypurs-effect.git
-git -C pypurs-effect checkout --detach 179e4a6975e87c1039025c48a9d8b2fdf6d71d28
+git -C pypurs-effect checkout --detach 58908ee84fe13bd89ef749df6c9234296e77ba9b
 git clone https://github.com/0x000000000000000000001/pypurs-console.git
-git -C pypurs-console checkout --detach 334f1404abf936c43009ab65ac563662fd44ac5c
+git -C pypurs-console checkout --detach eda1c4eb48693f84973c876434db0c6272073194
 cd hello
 ```
 <!-- pypurs:libraries-clone:end -->
