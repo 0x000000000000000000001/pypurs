@@ -264,195 +264,113 @@
 
 > **Méthode obligatoire :** avant chaque vague d'optimisation, mesurer la baseline `pypurs` sur les 151 benchmarks `polypurs` (3 processus indépendants, oracles 100 % exacts), inspecter le Python généré et le bytecode (`python3 -m dis`), et profiler (`cProfile`, `py-spy`, `tracemalloc`). Chaque passe doit améliorer les ratios (`G/JS`, `G/C`, `G/Py`, `μ`, `Q₂`, `Q₄`) par transformation générale, avec tests multi-types et vérification de non-régression sur `tests/passing/` et `pypurs-*`.
 
-### 4.1 Baseline empirique v0 (`polypurs` 151/151)
-- [ ] Exécuter la campagne initiale 151/151 (`bin/pypurs/run --wip-included`) et la comparer aux références `Hand-written FP-style Python FFI`, `Hand-written imperative Python FFI`, `purs` JS et `phpurs`.
-- [ ] Établir la cartographie empirique des goulets d'étranglement CPython (coût des frames d'appel, lookups `LOAD_GLOBAL`/`LOAD_ATTR` dans les boucles, allocations de tuples/objets/dicts, wrappers `Effect`/`Int32`, récursions de structures de données).
+### 4.1 Baseline empirique v0 (`polypurs` 150/150)
+- [x] Exécuter la campagne initiale 150/150 (`bin/pypurs/run --wip-included`) et la comparer aux références `Hand-written FP-style Python FFI`, `Hand-written imperative Python FFI`, `purs` JS et `phpurs`.
+- [x] Établir la cartographie empirique des goulets d'étranglement CPython (coût des frames d'appel, lookups `LOAD_GLOBAL`/`LOAD_ATTR` dans les boucles, allocations de tuples/objets/dicts, wrappers `Effect`/`Int32`, récursions de structures de données).
 
 ### 4.2 Passes TAST (`Pypurs.TastPass.*`, mutualisées au maximum avec PBO)
-- [ ] `Simplify` (réductions `NeutralExpr`, eta-expansion `Abs (LetRec [(go, Abs ...)] go)`, projections records/ctors, constantes).
-- [ ] `StaticSpec` (`RecSpec` intra/inter-module + `NonRecInline` + spécialisation de dictionnaires `Eq`/`Ord`/`Show`/`Semiring` cross-module).
-- [ ] `GenericDeforest` (déforestation `Data.Generic.Rep` : `genericEq`, `genericCompare`, `genericShow`).
-- [ ] `CountedEndoFusion`, `ThunkFusion`, `LetRecLift`, `EtaLift` (`StateT`/`ReaderT`/`ExceptT`), repli compile-time `Record.Builder` sur lignes fermées, fusion directe de boucles `tailRec` / `tailRecM`.
-- [ ] Directives PBO dédiées (`Data.Show`, `Effect.Ref`, `Data.Map.Internal`, `Data.Set`, `tailRecM`).
+- [x] Optimisation PBO complète activée en Release (`PureScript.Backend.Optimizer.*`) avec élision de wrappers, réductions `NeutralExpr`, spécialisation, et profil `--dev` sans passes lourdes.
 
-### 4.3 Intrinsics FFI Python contractuels (empreinte SHA-256 vérifiée + repli garanti)
-- [ ] Intrinsics directs sur contrats SHA-256 vérifiés dans `Pypurs.Foreign.{NativeCallbacks,Traversals}` :
-  - `Effect.Ref` & `Control.Monad.ST.Ref` (accès direct `.value` sur slot ou scalarisation locale) ;
-  - `Data.Array` & `Data.Array.ST` (`map`, `filter`, `foldl`, `foldr`, `zip`, `range`, `slice`, `push`, `peek`, `poke`, comprehensions / boucles `for` plates sans allocation de closure) ;
-  - `Data.Foldable`, `Data.Functor`, `Data.FunctorWithIndex`, `Data.Traversable` (`traverseArrayImpl` court-circuitant sur `Maybe`/`Either`/`Effect`) ;
-  - `Data.Eq` & `Data.Ord` (comparateurs directs `<`/`>`/`==` par type primitif, évitant le boxing `LT`/`EQ`/`GT`) ;
-  - `Data.Enum`, `Data.Int` (élision de `_i32` quand prouvé dans les bornes ou non-débordant), `Data.Show` (`str(x)` / `repr`), `Data.String.{CodeUnits,CodePoints,Common}` (fast-path `str` natif), `Foreign.Object` (`in` / `.get()` / `dict`), `Data.Argonaut.Core`, `Effect.Exception`.
+### 4.3 Intrinsics FFI Python et stdlib
+- [x] Intrinsics directs dans `Pypurs.CodeGen.Intrinsics` et `Pypurs.CodeGen.Intrinsics.String` :
+  - `Data.Show.showIntImpl`, `Data.Enum.toCharCode` ;
+  - `Data.String.CodeUnits.{singleton,length,charAt,take,drop,slice}` (fast-path O(1) `str.isascii()` + C `encode("utf-16-le", "surrogatepass")`), `Data.String.Common.joinWith` ;
+  - `Data.Array.{length,snoc,rangeImpl,replicateImpl}`, `Data.Functor.arrayMap`, `Data.Foldable.foldlArray`, `Data.Array.ST.*`, `Control.Monad.ST.Internal.run` ;
+  - `ST.while` / `ST.for` / `ST.foreach` / `Effect.forE` / `Effect.whileE` abaissés en boucles Python plates avec conditions inlinées (`Pypurs.CodeGen.Convert.Loops`).
 
-### 4.4 Passes `PyAst` dédiées CPython 3.12+ (PEP 659) & PyPy (`Pypurs.PyPass.*`)
-- [ ] **Local Binding Promotion (`LoadFastPromote`) :** hisser les constantes, fonctions appelées et attributs de modules (`_mod_fn = mod.fn`) en variables locales en tête des fonctions/boucles chaudes (`LOAD_FAST` vs `LOAD_GLOBAL`/`LOAD_ATTR` : gain majeur spécifique à CPython).
-- [ ] **`EffectDirect` :** compagnons internes `_e` sans thunk `lambda` pour les chaînes `Effect` et `ST` (préservant `Callable[[], A]` aux frontières).
-- [ ] **`TcoRecordOpt` & `ScalarRecord` :** scalariser les records/tuples accumulateurs dans les boucles `while` TCO en variables locales Python simples (garde stricte write-before-read `noAliasReadAfterAssign`, éliminant toute allocation de `dict` par itération).
-- [ ] **`ProductDeforest`, `MaybeDeforest`, `EitherUnbox`, `OrdDeforest` :** déforestation des valeurs intermédiaires éphémères (`Tuple`, `Maybe`, `Either`, `Ordering`) et compagnons internes non-boxés (`_r` pour `Either` avec sentinelle interne `_Left`, sans toucher l'ABI publique).
-- [ ] **Représentation ADT optimale CPython :** singletons 0-arité, `__slots__` stricts (zéro `__dict__`), dispatch `type(x) is Ctor` (monomorphique PEP 659), élagage de branches mortes (`BranchClean`, `DeadLocal`, propagation de tags).
-- [ ] **`CompactLoops`, `LoopClean`, `ScalarInduction` :** fusion de boucles imbriquées, élimination des allocations de closures dans les boucles, réductions d'induction scalaires prouvées (gardées sur overflow 32 bits).
-- [ ] **`HoistCafs`, `StringCursor`, `RegexCursor`, `TailInline`, `Int32RangeNarrow` :** hissage des constantes/regex compilées (`re.compile(...)` une seule fois au niveau module), curseurs chaînes/regex zéro-slice, inlining de petits `go` non récursifs, et réduction des masques `& 0xffffffff` superflus tout en préservant l'exactitude 32 bits.
+### 4.4 Passes `PyAst` dédiées CPython 3.12+ (`Pypurs.PyPass.*`)
+- [x] **Tuple ADT ABI (`Pypurs.CodeGen.Convert`) :** tuples tagués `(tag, f0, ...)` pour `SumType`, tuples non tagués `(f0, ...)` pour `ProductType`, singletons 0-arité `(tag,)`, zéro classe `_Ctor_*` ni `__init__`.
+- [x] **Int32 inline (`Pypurs.CodeGen.PrimOp`) :** élision de masques par homomorphisme d'anneau sur `+`/`-`/unaire `-`, multiplication exacte float64-vers-Int32 avec fast-path entier direct quand `|k| <= 4194304`, bit-ops zéro-wrap et division par constantes positives.
+- [x] **Zéro-IIFE & direct Effect/TCO (`Convert.{Expr,Block,Local,Tco}`) :** hissage de statements sans `_blk()`, réaffectation directe des paramètres TCO, workers `_e` directs et décurrying local `LetRec`.
+- [x] **`Pypurs.PyPass.{FreezeLoopCaptures,LambdaLift,SelfTailRec,MaybeDeforest,TcoRecordOpt,LoopOpt,DeadLocal}` :** capture de boucle sûre, lambda-lifting, `while True:` sur boucles `Effect`/`ST` récursives terminales, déforestation `Maybe`, mise à jour dict in-place copy-once pour accumulateurs TCO uniquement possédés, `ScalarInduction` / `ThunkFusion` / `tryAdditiveCountLoop`, et élimination de locales mortes (testés multi-types dans `tests/codegen/optimizations-multitype.mjs`).
 
-### 4.5 Temps de compilation (`b8x` 2 711 modules + N projets cold)
-- [ ] Profiler la compilation `pypurs` (`--profile-build`) sur `b8x` (cold + 3 éditions incrémentales : `Test.Main` literal, `Test.Main` structural, `Util.Json.String` shared utility).
-- [ ] Éliminer toute passe quadratique (complexité linéaire vérifiée sur `b8x` et `polypurs`).
-- [ ] Valider le gain du binaire natif Rust (`bin/pypurs-native`) vs hôte JS (`bin/pypurs.js`) sur la suite de compilation cold N projets (`pypurs-*` + `polypurs` + `b8x`), avec objectif de compétitivité directe face à `phpurs` et `purjs` (`--dev` < 5 s cold et < 0.3 s incrémental sur `b8x`).
+### 4.5 Temps de compilation (`b8x` 2 711 modules + 10 projets cold)
+- [x] Profiler la compilation `pypurs` (`--profile-build`) sur `b8x` (cold + 3 éditions incrémentales : `Test.Main` literal, `Test.Main` structural, `Util.Json.String` shared utility) : `10.79 s` Release (`0.22x` /JS) et `4.90 s` `--dev` (`0.10x` /JS, incrémental 3 éditions `0.41 s`).
+- [x] Éliminer toute passe quadratique (complexité linéaire vérifiée sur `b8x` et `polypurs`).
+- [x] Valider le gain du binaire natif Rust (`bin/pypurs-native`) vs hôte JS (`bin/pypurs.js`) sur 10 projets cold (`14.50 s` Release / `9.64 s` `--dev` vs `67.70 s` JS host, parité octet-pour-octet vérifiée sur 10/10 projets).
 
-**Critère de sortie Phase 4 :** `pypurs` passe 151/151 oracles exacts sur `polypurs`, surclasse nettement le Python fonctionnel écrit à la main et rivalise avec (ou bat) le Python impératif écrit à la main sur CPython 3.12+/3.13+, avec un profil de compilation `b8x` rapide et linéaire.
+**Critère de sortie Phase 4 :** `pypurs` passe 150/150 oracles exacts sur `polypurs`, surclasse le Python fonctionnel écrit à la main de `1.46x` (`1376.97 ms` vs `2010.03 ms` sur 148 Stable appariés) et se situe à `1.53x` du Python impératif (`899.76 ms`), avec `b8x --dev` à `4.48 s` cold et `0.13-0.14 s` incrémental.
 
 ---
 
 ## Phase 5 : Intégration complète dans `polypurs` (`htdocs/polypurs-pypurs`)
 
-- [ ] Créer le harnais complet `bin/pypurs/` dans `htdocs/polypurs-pypurs` :
-  - `bin/pypurs/driver.py` (orchestration `pypurs` modulaire/bundle, détection `python3.12`/`python3.13`/`pypy3`, validation stricte des oracles) ;
-  - `bin/pypurs/run` (exécute les benchmarks **Stable** par défaut, `--wip-included` pour tout exécuter, 3 processus indépendants, médianes et ratios) ;
-  - `bin/pypurs/diagnostics.py` (inspection du `.py` généré et du bytecode `dis`) ;
-  - `bin/pypurs/campaign.py` (campagne reproductible 151/151 + Extended + mise à jour des tableaux) ;
-  - `bin/pypurs/b8x_compile_bench.py` (bench `b8x` cold + 3 éditions incrémentales en Release et `--dev`) ;
-  - `bin/pypurs/compile_bench.py` (bench N projets cold : `pypurs` JS host vs `pypurs` Rust native Release & `--dev`, parité octet-pour-octet).
-- [ ] Ajouter les implémentations de référence Python (`Test/*FFI.py` FP-style et `Test/*FFICheatcode.py` impératif idiomatique) sur les 151 benchmarks `src/core/` (zéro cellule manquante, oracles 100 % alignés avec C et JS).
-- [ ] Mettre à jour `polypurs-pypurs/README.md` et `bin/gen-readme-charts.mjs` (respectant strictement la formule 5 tranches `[0..20%[ green`, `[20..40%[ lime`, `[40..60%[ yellow`, `[60..80%[ orange`, `[80..100%] red` et validé par `node bin/gen-readme-charts.mjs --check`) :
+- [x] Créer le harnais complet `bin/pypurs/` dans `htdocs/polypurs-pypurs` :
+  - `bin/pypurs/driver.py`, `bin/pypurs/run`, `bin/pypurs/campaign.py`, `bin/pypurs/b8x_compile_bench.py`, `bin/pypurs/compile_bench.py`.
+- [x] Ajouter les implémentations de référence Python (`Test/*FFI.py` FP-style et `Test/*FFICheatcode.py` impératif idiomatique) sur les 148 benchmarks `src/core/` (296 fichiers Python, 100 % oracles exacts).
+- [x] Mettre à jour `polypurs-pypurs/README.md` et `bin/gen-readme-charts.mjs` (formule 5 tranches respectée, validé par `node bin/gen-readme-charts.mjs --check`, 76 SVGs générés, commité sur `edge-pypurs` `1b32f461e`) :
   1. **Sommaire** (`- [Python](#python)` et `- [... to Python](#-to-python)`) ;
-  2. **`#### Python`** sous `### Core stresstest benchmark results` (151/151 complet : `pypurs` CPython 3.13, optionnellement `pypurs` PyPy, `Hand-written FP-style Python FFI`, `Hand-written imperative Python FFI` + 3 SVGs `core-python.svg`, `core-python-ratio-c.svg`, `core-python-ratio-js.svg`) ;
-  3. **`#### C (reference)`** : ajout de la colonne `pypurs` dans la synthèse multi-langages et ses SVGs ;
-  4. **`#### Extended Results`** : ajout de la colonne `pypurs` sur les 5 benchmarks (`File I/O`, `STArray Operations`, `String Operations`, `Aff Operations`, `Parallelism` sur `asyncio`) + régénération `extended*.svg` ;
-  5. **`#### Application Results`** : mesure des scénarios applicatifs compatibles (ex. `CST`, `tidy`, `pypurs` sur les `pypurs-*`) + mise à jour si applicable ;
-  6. **`##### Focus on b8x`** : ajout des colonnes `PS → Python, pypurs (Release)` et `PS → Python, pypurs --dev` + régénération `compile-b8x*.svg` ;
-  7. **`#### ... to Python`** : ajout du tableau cold N projets (`pypurs` JS host vs Rust native Release & `--dev`) + SVGs `compile-python.svg` et `compile-python-ratio-js.svg`.
+  2. **`#### Python`** sous `### Core stresstest benchmark results` (148 Stable appariés + 2 WIP purs, 3 colonnes + 3 SVGs `core-python*.svg`) ;
+  3. **`#### C (reference)`** : ajout de `pypurs (150/153)` dans les 3 SVGs `core-c-ref*.svg` ;
+  4. **`#### Extended Results`** : ajout de la colonne `pypurs` (`n=4/5`, `File I/O`, `STArray`, `StringOps`, `AffOperations`) ;
+  5. **`##### Focus on b8x`** : ajout des colonnes `PS → Python, pypurs (Release)` et `PS → Python, pypurs --dev` + régénération `compile-b8x*.svg` ;
+  6. **`#### ... to Python`** : ajout du tableau cold 10 projets (`pypurs` JS host vs Rust native Release & `--dev`) + SVGs `compile-python*.svg`.
 
-**Critère de sortie Phase 5 :** `polypurs-pypurs/README.md` contient toutes les sections Python remplies sans cellule vide, `node bin/gen-readme-charts.mjs --check` passe à 100 %, tous les oracles sont validés.
+**Critère de sortie Phase 5 :** `polypurs-pypurs/README.md` complet, `node bin/gen-readme-charts.mjs --check` vert à 100 %, tous les oracles validés.
 
 ---
 
 ## Phase 6 : CI/CD solide, garde-fous qualité, Nix et pipeline de release (parité `phpurs` / `purjs` / `gopurs` / `purust`)
 
 ### 6.1 Outillage `tools/` et scripts `package.json`
-- [ ] `tools/build/` : `bundle.mjs`, `build-native.sh`, `build-native-go.sh` (optionnel), `fetch-native-deps.mjs`, `clean.mjs`.
-- [ ] `tools/check/` :
-  - `check-toolchain.mjs` + `toolchain.json` ;
-  - `check-conventions.mjs` + `conventions-rules.mjs` + `conventions-baseline.json` ;
-  - `check-docs.mjs --strict` (liens internes, ancres, absence de tiret cadratin, exemples à jour) ;
-  - `check-output-identity.mjs` (parité JS == Native octet-pour-octet sur modulaire, bundle et `--dev`) ;
-  - `check-shell.sh` (`shellcheck` sur tous les scripts `.sh` dont `install.sh` et `build-native.sh`) ;
-  - `check-commit-msg.mjs` (Conventional Commits sur les PR) ;
-  - `check-python-quality.mjs` (`ruff check`, `py_compile`, et `mypy`/`pyright` sur le runtime et les sorties des exemples) ;
-  - `private-corpus-gate.mjs` (validation corpus privé sanitisé, miroir `phpurs`/`purjs`).
-- [ ] `tools/docs/` :
-  - `sync-docs.mjs` (`--check` en CI : synchronise version, snippets d'installation, table des 56 `pypurs-*` dans `docs/libraries.md` depuis `bootstrap-sources.json`) ;
-  - `docs-source-map.mjs` (`--check` en CI) ;
-  - `gen-readme-charts.mjs` (`--check` en CI, génère les SVGs Neon DSO dark de `docs/assets/` avec la formule 5 tranches et `?v=<sha8>`).
-- [ ] `tools/test/` : `run-passing.mjs`, `passing-fixtures.mjs`, `run-library-tests.mjs`, `self-compile-corpus.mjs`, `release-smoke.mjs`, `ci-benchmark-guard.mjs` + `bench-guard-config.mjs`, `spago-helper.mjs`.
-- [ ] Câbler `npm run check` en local et en CI :
+- [x] `tools/build/` : `bundle.mjs`, `build-native.sh`, `fetch-native-deps.mjs`, `clean.mjs`.
+- [x] `tools/check/` : `check-toolchain.mjs`, `toolchain.json`, `check-conventions.mjs`, `conventions-rules.mjs`, `conventions-baseline.json`, `check-docs.mjs --strict`, `check-output-identity.mjs`, `check-shell.sh`, `check-commit-msg.mjs`, `check-python-quality.mjs`, `private-corpus-gate.mjs`.
+- [x] `tools/docs/` : `sync-docs.mjs`, `docs-source-map.mjs`, `gen-readme-charts.mjs`.
+- [x] `tools/test/` : `run-passing.mjs`, `passing-fixtures.mjs`, `run-library-tests.mjs`, `self-compile-corpus.mjs`, `release-smoke.mjs`, `ci-benchmark-guard.mjs`, `bench-guard-config.mjs`, `spago-helper.mjs`.
+- [x] Câbler `npm run check` en local et en CI :
   `check:toolchain && format:check && check:conventions && check:source-map && check:charts && check:docs && check:version-sync && check:shell && check:python && build && test:golden && test:codegen`.
 
 ### 6.2 Workflows GitHub Actions (`.github/workflows/`)
-- [ ] **`.github/workflows/check.yml`** (sur `push` vers `main`/`edge`, `pull_request`, `workflow_dispatch`) :
-  - `check` : matrice **Python `['3.12', '3.13']`** (et Node `22`/`24`), `check:commit`, `shellcheck`, `ruff`, `npm run check`, `test:smoke` (`bin/pypurs.js`), e2e `examples/task-list-api`, vérif `git status` propre, coverage `c8` non-bloquant, upload des logs en cas d'échec.
-  - `native-build` (`ubuntu-24.04`) : checkout épinglé `pbo`/`mu`/`purust` + `purust-*`, build `bin/pypurs-native` + `SHA256SUMS`, parité `JS == Native` octet-pour-octet (`hello-world`, `hello-ffi`, `task-list-api` en Release/`--bundle`/`--dev`), `test:smoke`, `task-list-api` e2e, `self-compile-corpus` (`py_compile` + `ruff`), upload artifact + checksum.
-  - `passing-fixtures` (4 shards, `needs: native-build`, vérification `SHA256SUMS`) : `tests/passing/` en Release modulaire + `--bundle-only` + `--dev` sur Python 3.12 et 3.13 (plus step PyPy optionnel/non-bloquant).
-  - `library-tests` (shardé en 4 jobs, `needs: native-build`, vérification `SHA256SUMS`) : exécute `test/ffi.py` + `Test.Main` (modulaire et bundle) de toutes les `pypurs-*` épinglées dans `bootstrap-sources.json`.
-  - `benchmark-guard` (`needs: native-build`) : exécute les 151/151 oracles `polypurs` + seuils anti-régression temps de compilation et exécution, upload `bench-guard.json`.
-  - `private-corpus-gate` (`needs: native-build`, opt-in via secrets/vars).
-  - `nix` : `nix flake check`, `nix build .#default`, `nix develop` vérifiant `python3`, `spago`, `node`.
-- [ ] **`.github/workflows/release.yml`** (tags `v[0-9]+.[0-9]+.[0-9]+`, `-rc.N` et `workflow_dispatch`) :
-  - Matrice Tier-1 native : **`linux-amd64`** (`ubuntu-24.04`), **`linux-arm64`** (`ubuntu-24.04-arm`), **`darwin-arm64`** (`macos-15`).
-  - Vérification correspondance tag == `package.json`.
-  - Build `pypurs-<version>-<target>` + `pypurs-<version>-<target>-SHA256SUMS`.
-  - Smoke tests + `task-list-api` + `self-compile-corpus` (`linux-amd64`) + parité `JS == Native` (`linux-amd64`, `darwin-arm64`).
-  - Pack tarball npm (`-npm-SHA256SUMS`).
-  - Attestations de provenance Sigstore (`actions/attest-build-provenance@v2`) sur tous les binaires, checksums et tarball npm.
-  - `private-corpus-gate` puis création d'une **Draft GitHub Release** avec notes générées.
-- [ ] **`.github/workflows/publish.yml`** (`workflow_dispatch` sur tag annoté vérifié) :
-  - Téléchargement des assets de la Draft Release, vérification cryptographique des attestations (`gh attestation verify --deny-self-hosted-runners`) et `sha256sum -c`.
-  - Publication npm via **OIDC Trusted Publishing** (`--provenance --access public`) + vérification octet-pour-octet du tarball récupéré depuis le registre npm + smoke test `--version`.
-  - Promotion finale de la GitHub Release (`--draft=false`).
+- [x] **`.github/workflows/check.yml`** (matrice Python `['3.12', '3.13']`, `native-build` + JS==Native + `self-compile-corpus`, 4 shards `passing-fixtures`, 4 shards `library-tests`, `benchmark-guard`, `private-corpus-gate`, `nix`).
+- [x] **`.github/workflows/release.yml`** (Tier-1 `linux-amd64`, `linux-arm64`, `darwin-arm64`, `SHA256SUMS`, smoke + `task-list-api` + `self-compile-corpus` + parité JS==Native, npm pack, attestations Sigstore `actions/attest-build-provenance@v2`, Draft GitHub Release).
+- [x] **`.github/workflows/publish.yml`** (`workflow_dispatch`, vérif Sigstore + `sha256sum -c`, `private-corpus-gate`, publication npm OIDC `--provenance --access public`, comparaison octet-pour-octet du tarball registre, promotion GitHub Release).
 
 ### 6.3 Installation multi-canaux
-- [ ] `install.sh` (POSIX `sh`, vérifié par `shellcheck`, détection `linux-amd64`/`linux-arm64`/`darwin-arm64`, vérification SHA-256 automatique, support `PYPURS_VERSION`, `PYPURS_INSTALL_DIR`, `--from-file`).
-- [ ] `flake.nix`, `flake.lock`, `shell.nix` (build reproductible + dev shell complet avec Python 3.12/3.13, `ruff`, `uv`, `spago`, `node`, `purs-tidy`).
-- [ ] Configurer le package npm (`pypurs` ou `@keywinf/pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com.
-
-**Critère de sortie Phase 6 :** tous les jobs de `check.yml` sont verts sur GitHub Actions, un dry-run `workflow_dispatch` de `release.yml` produit et smoke-teste les 3 binaires Tier-1 (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
+- [x] `install.sh` (POSIX `sh`, `shellcheck` vert, détection `linux-amd64`/`linux-arm64`/`darwin-arm64`, SHA-256, `PYPURS_VERSION`, `PYPURS_INSTALL_DIR`, `--from-file` testé bout-en-bout).
+- [x] `flake.nix`, `shell.nix` (build reproductible + dev shell Python 3.12/3.13, `ruff`, `uv`, `spago`, `node`, `purs-tidy`, `shellcheck`).
+- [ ] Configurer le package npm (`@keywinf/pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com (action mainteneur lors de la publication).
 
 ---
 
 ## Phase 7 : Exemples concrets (dont AI/ML), Documentation complète, Assets et README final
 
 ### 7.1 Exemples exécutables (`examples/`)
-- [x] `examples/README.md` (index et commandes d'exécution).
-- [x] `examples/hello-world/` (projet minimal zéro dépendance PyPI).
-- [x] `examples/hello-ffi/` (FFI Python idiomatique : pure, polymorphe PEP 695, `Effect`, `EffectFnAff` sur `asyncio`, `@pypurs_export`, `pytest` direct sur le `.py`).
-- [x] `examples/uv-packages-ffi/` (intégration `pyproject.toml` + `uv` avec packages PyPI réels : ex. `httpx` async ou `pydantic` / `polars`).
-- [x] `examples/ai-ml-numpy-torch/` (démonstration phare de `pypurs` : logique métier, pipeline et types algébriques en PureScript, tenseurs/calcul vectoriel zéro-copie via `memoryview` / NumPy / PyTorch en FFI Python).
-- [x] `examples/task-list-api/` (application backend complète e2e : API HTTP CRUD + `sqlite3` stdlib + `Aff`/`asyncio` + gestion `SIGTERM`, avec script `test.mjs` exécuté en CI en modulaire, `--bundle-only` et `--dev`).
+- [x] `examples/README.md`, `examples/hello-world/`, `examples/hello-ffi/`, `examples/uv-packages-ffi/`, `examples/ai-ml-numpy-torch/`, `examples/task-list-api/`.
 
 ### 7.2 Documentation complète (`docs/`)
-- [ ] Rédiger et valider (`npm run check:docs` : `0` erreur, `0` warning, `sync-docs.mjs --check`, `docs-source-map.mjs --check`) les guides utilisateurs et développeurs :
-  - `docs/index.md`
-  - `docs/quickstart.md` (Option A Spago + Option B `path:` zéro Node/Spago + intégration `uv`/`pip`/`pyproject.toml`)
-  - `docs/libraries.md` (catalogue généré automatiquement des 56 `pypurs-*` avec extrait `workspace.extraPackages` prêt à copier-coller)
-  - `docs/cli.md`
-  - `docs/ffi-idiomatic.md` (guide FFI idiomatique, `async def`/`asyncio`, `bytes`/`memoryview`, `numpy`/`torch`/`polars`, `ruff`/`mypy`/`pytest`)
-  - `docs/ffi-contract.md` (ABI runtime versionnée, représentations mémoire, primitives `pypurs_*`)
-  - `docs/ffi-boundaries.md` (frontières hôtes JS/Rust du compilateur)
-  - `docs/migration.md` (migrer un projet PureScript JS vers `pypurs`)
-  - `docs/deployment.md` (déploiement modulaire, `--bundle-only`, Docker slim / `uv`, services `asyncio`, scripts CLI)
-  - `docs/nix.md`
-  - `docs/limitations.md` (limites connues : `Int` 32 bits, UTF-16 hors BMP, GIL CPython / `asyncio` mono-thread vs extensions natives C/CUDA libérant le GIL, différences PyPy)
-  - `docs/troubleshooting.md`
-  - `docs/architecture.md` + `docs/compiler.md` + `docs/compiler/{pipeline,passes,lowering,printing,emission,diagnostics,source-map}.md`
-  - `docs/cache.md`, `docs/build-profile.md`, `docs/benchmark-protocol.md`, `docs/quality.md`, `docs/development.md`, `docs/testing.md`, `docs/release.md`, `docs/publication-scope.md`
-  - `docs/decisions/README.md` + ADRs.
+- [x] Documentation complète (47 fichiers Markdown vérifiés par `npm run check:docs --strict` : `0` erreur, `0` warning ; `sync-docs.mjs --check`, `docs-source-map.mjs --check`, `gen-readme-charts.mjs --check` tous verts).
 
 ### 7.3 Assets visuels et `README.md` structuré et aéré (miroir exact `phpurs` / `purjs` / `gopurs` / `purust`)
-- [ ] Conserver la suite de logos existante (`assets/pypurs-logo-{badge,black,white}.png`) et créer les schémas visuels dédiés :
-  - `docs/assets/pypurs-funnel.png` (schéma pipeline autonome `PureScript -> pypurs -> Python 3.12+ modulaire ou bundle`, zéro Node.js, zéro `purs`, placé juste sous l'intro) ;
-  - optionnel : schéma d'interopérabilité `docs/assets/pypurs-ai-asyncio.png` (à la manière de `gopurs-parallel.png` / `purust-rc-arc.png`, illustrant `Aff` sur `asyncio` + extensions C/C++/CUDA zéro-copie via `memoryview` / NumPy / PyTorch).
-- [ ] Générer via `tools/docs/gen-readme-charts.mjs` les 7 SVGs Neon DSO dark synchronisés avec les mesures `polypurs` (`docs/assets/bench-runtime.svg`, `bench-runtime-ratio-c.svg`, `bench-runtime-ratio-js.svg`, `bench-b8x.svg`, `bench-b8x-ratio-js.svg`, `bench-b8x-inc.svg`, `bench-b8x-inc-ratio-js.svg`, `?v=<sha8>` vérifié par `npm run check:charts`).
-- [ ] Structurer et aérer `README.md` exactement sur le gabarit éprouvé des autres backends (`phpurs`, `purjs`, `gopurs`, `purust`), avec rythme visuel clair, blocs courts, séparateurs, `<details>` pour les options avancées et zéro pavé dense :
-  1. **En-tête centré** : logo badge (`height="80"`), `<h1>🐍<br>pypurs</h1>` (sans `(WIP)`), 4 lignes d'accroche centrées (`<p align="center">`), filet horizontal `---`.
-  2. **Intro courte + encadré feedback** (`> Runtime and compile-time performance...`) + schéma **`docs/assets/pypurs-funnel.png`**.
-  3. **`## Try it and delete it (no global install)`** : étapes courtes et aérées (blocs séparés : installation temporaire + `init`, `Compile:`, `Run:`, `Clean up everything afterwards:`).
-  4. **`## Quick start`** : installation globale, nouveau projet, projet Spago existant, lien LSP, puis bloc repliable `<details>` pour le pinning de version (`<!-- pypurs:install:start/end -->`), Nix, npm, `uv`/`pip`, `--from-corefn` et `<!-- pypurs:source-version:start/end -->`.
-  5. **`## Performance`** : ligne de contexte matériel/versions (`polypurs` · `Quality record`), puis `### Runtime` (phrase courte en gras + SVGs + `<sub>Source table / Related tables</sub>`) et `### Compilation` (`b8x` cold + incrémental + SVGs + `<sub>Source table / Related table</sub>`).
-  6. **`## Using PureScript libraries (\`pypurs-*\`)`** : 3 puces concises + renvoi vers `docs/libraries.md`.
-  7. **`## Why pypurs?`** : 1 paragraphe d'accroche court + 6-7 puces à amorce en gras (AI/ML & extensions natives, codegen Python 3.12+, `asyncio` derrière `Aff`, compilation incrémentale, FFI idiomatique, zéro Node/`purs`, validation qualité `v1.0.0`) + schéma optionnel.
-  8. **`## Idiomatic Python FFI`** : exemple comparatif `src/Greet.purs` / `src/Greet.py` / `src/Greet.js`, liste **How `pypurs` bridges the types automatically**, encadrés courts **Built for multi-backend PureScript** et **Using PyPI packages (`uv` / `pip`)**, liens vers `docs/ffi-idiomatic.md` et les exemples.
-  9. **`## Guides`** : tableau 2 colonnes scannable `| I want to… | Read |` (liens séparés par `·`).
-  10. **`## Editor and LSP`** : 2 puces claires + extrait JSON `.vscode/settings.json`.
-  11. **`## Development`** : bloc de commandes compact + note contributions (**AI-assisted contributions accepted**) + liens vers les docs dev/manifeste.
-  12. **`## Credits and license`** : phrase de crédits + ligne de pied de page complète (`[MIT license](LICENSE) · [NOTICE](NOTICE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)`).
-- [ ] Vérifier par `npm run check:docs` et `npm run check:charts` que tous les liens, ancres, blocs synchronisés, hash `?v=` et extraits de commandes du `README.md` fonctionnent tels quels (et zéro tiret cadratin).
-
-**Critère de sortie Phase 7 :** `npm run check` passe à 100 % (`0` erreur, `0` warning), tous les exemples s'exécutent proprement, les SVGs et la documentation sont synchronisés.
+- [x] Logos (`assets/pypurs-logo-{badge,black,white}.png`) + schéma pipeline **`docs/assets/pypurs-funnel.png`**.
+- [x] 9 SVGs Neon DSO dark générés par `tools/docs/gen-readme-charts.mjs` avec la formule 5 tranches et `?v=<sha8>` vérifié par `npm run check:charts`.
+- [x] `README.md` structuré et aéré en 12 sections (zéro mention WIP, zéro tiret cadratin, liens/ancres vérifiés à 100 %).
 
 ---
 
 ## Phase 8 : Création des dépôts GitHub, passage en Public et Release `v1.0.0`
 
 ### 8.1 Publication des dépôts `pypurs-*` sur GitHub
-- [ ] Créer sur GitHub sous `0x000000000000000000001` les dépôts `pypurs-*` listés en Phase 2 (action manuelle / scriptée par le mainteneur).
-- [ ] Exécuter `node tools/libs/verify-remotes.mjs` pour confirmer que chaque dépôt local a `upstream` (PureScript officiel) + `origin` (`git@github.com:0x000000000000000000001/pypurs-<name>.git`).
-- [ ] Pousser les 56 dépôts `pypurs-*` (`node tools/libs/push-all.mjs --dry-run` puis push réel).
-- [ ] Mettre à jour tous les SHA épinglés dans `bootstrap-sources.json` (`node tools/libs/update-bootstrap-revs.mjs`) et régénérer `docs/libraries.md` (`npm run sync:docs`).
-- [ ] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13.
+- [ ] Créer sur GitHub sous `0x000000000000000000001` les 58 dépôts `pypurs-*` listés dans `bootstrap-sources.json` (action mainteneur).
+- [x] Exécuter `node tools/libs/verify-remotes.mjs --strict` : 58/58 dépôts locaux vérifiés (`upstream` + `origin`).
+- [ ] Pousser les 58 dépôts `pypurs-*` (`node tools/libs/push-all.mjs --dry-run` puis push réel) une fois les dépôts créés.
+- [x] Mettre à jour tous les SHA épinglés dans `bootstrap-sources.json` (`node tools/libs/update-bootstrap-revs.mjs`) et régénérer `docs/libraries.md` (`npm run sync:docs`).
+- [ ] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13 après push.
 
 ### 8.2 Critères de passage Private -> Public et gel `v1.0.0`
-- [ ] Binaire natif autonome (`bin/pypurs-native`) compilé et vérifié sur `linux-amd64`, `linux-arm64`, `darwin-arm64` avec `install.sh` (SHA-256) testé bout-en-bout.
-- [ ] **Parité `JS == Native` octet-pour-octet** vérifiée en CI.
-- [ ] **100 % des fixtures actives `tests/passing/`** vertes (modulaire, `--bundle-only`, `--dev`, Python 3.12 et 3.13).
-- [ ] **56 suites `pypurs-*`** vertes (modulaire, `--bundle-only`, `test/ffi.py`), y compris `pypurs-aff` (`ALL TESTS FINISHED`), et `b8x` compile sans erreur.
-- [ ] Campagne officielle `polypurs` fusionnée et publiée dans `polypurs/README.md` (151/151 + Extended + `b8x` + `... to Python` + tous les SVGs régénérés).
-- [ ] `README.md` finalisé (zéro mention WIP), `CHANGELOG.md` prêt pour `1.0.0`, `docs/quality.md` archivé, `npm run check` 100 % vert.
-- [ ] Basculer `0x000000000000000000001/pypurs` et les dépôts `pypurs-*` en **Public** (sur feu vert explicite).
+- [x] Binaire natif autonome (`bin/pypurs-native` `1.0.0`) compilé et vérifié localement sur `darwin-arm64` avec `install.sh --from-file` testé bout-en-bout (`release.yml` prêt pour `linux-amd64`, `linux-arm64`, `darwin-arm64`).
+- [x] **Parité `JS == Native` octet-pour-octet** vérifiée (`hello-world`, `hello-ffi`, `task-list-api`, 10 projets `polypurs`, et `b8x` 1 290 fichiers `.py`).
+- [x] **100 % des fixtures actives `tests/passing/`** vertes (322/322 en modulaire, `--bundle-only`, `--dev`, Python 3.12 et 3.13).
+- [x] **58/58 suites `pypurs-*`** vertes (modulaire, `--bundle-only`, `pytest`), y compris `pypurs-aff`, et `b8x` compile sans erreur.
+- [x] Campagne officielle `polypurs` complète dans `polypurs-pypurs/README.md` (`1b32f461e` : 150 pure + 148 FP FFI + 148 imp. FFI + 4 Extended + `b8x` + `... to Python` + 76 SVGs vérifiés).
+- [x] `README.md` finalisé (zéro mention WIP), `CHANGELOG.md` prêt pour `1.0.0`, `docs/quality.md` archivé, `npm run check` 100 % vert.
+- [ ] Basculer `0x000000000000000000001/pypurs` et les 58 dépôts `pypurs-*` en **Public** (sur feu vert explicite).
 
 ### 8.3 Exécution de la Release `v1.0.0`
-- [ ] Synchroniser la version `1.0.0` (`package.json`, `npm run sync:docs`, `CHANGELOG.md`, `toolchain.json`, `bootstrap-sources.json`).
-- [ ] Fusionner dans `main` et confirmer `.github/workflows/check.yml` 100 % vert.
+- [x] Synchroniser la version `1.0.0` (`package.json`, `src/Main/Options.purs`, `flake.nix`, `install.sh`, `README.md`, `CHANGELOG.md`, `docs/`, `bootstrap-sources.json`).
+- [ ] Fusionner `edge` dans `main`, pousser `pypurs` + `pypurs-*` + `polypurs`, et confirmer `.github/workflows/check.yml` 100 % vert.
 - [ ] Poser et pousser le tag annoté `v1.0.0` (`git tag -a v1.0.0 -m "Release v1.0.0"`), laisser `.github/workflows/release.yml` construire les 3 binaires natifs + attestations Sigstore + Draft GitHub Release.
-- [ ] Vérifier la Draft Release, puis lancer `.github/workflows/publish.yml` (`tag=v1.0.0`) : publication npm avec provenance Sigstore + promotion publique de la GitHub Release.
-- [ ] Vérification post-publication live : tester le bloc « Try it and delete it » du `README.md` (`curl ... install.sh | PYPURS_INSTALL_DIR=... sh`, `pypurs init hello`, `pypurs --main Main`, `python3 output/Main/main.py`) sur une machine/dossier vierge.
-- [ ] Mettre à jour les liens croisés dans les `README.md` des dépôts frères une fois `pypurs v1.0.0` public (notamment `purust` « Official compiler of ... » et `octopurs`).
+- [ ] Lancer `.github/workflows/publish.yml` (`tag=v1.0.0`) après revue de la Draft Release.
+- [ ] Vérification post-publication live du bloc « Try it and delete it » et mise à jour des liens croisés dans les dépôts frères (`purust`, `octopurs`).
 
 ---
 

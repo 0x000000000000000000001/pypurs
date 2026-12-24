@@ -36,7 +36,7 @@ emitAsciiFast1 env lowerExpr sE base fastFn modName fnName =
   let
     rs = lowerExpr env sE
     Tuple sv env1 = bindIfComplex base rs.expr rs.env
-    fallback = PyCall (modVar modName fnName) [ sv.expr ]
+    fallback = PyCall (modVar env1 modName fnName) [ sv.expr ]
   in
     { stmts: rs.stmts <> sv.stmts
     , expr: PyTernary (PyCall (PyAttr sv.expr "isascii") []) (fastFn sv.expr) fallback
@@ -61,7 +61,8 @@ emitCharAt env lowerExpr iE sE =
     nothingTag = lookupMaybeTag env2 "Nothing" 0
     fast = PyTernary inBounds (PyTuple [ PyInt justTag, PyIndex sv.expr iv.expr ])
       (PyTuple [ PyInt nothingTag ])
-    fallback = PyCall (PyCall (modVar "Data.String.CodeUnits" "charAt") [ iv.expr ]) [ sv.expr ]
+    fallback = PyCall (PyCall (modVar env2 "Data.String.CodeUnits" "charAt") [ iv.expr ])
+      [ sv.expr ]
   in
     { stmts: ri.stmts <> rs.stmts <> iv.stmts <> sv.stmts
     , expr: PyTernary (PyCall (PyAttr sv.expr "isascii") []) fast fallback
@@ -89,7 +90,7 @@ emitTakeDrop env lowerExpr isTake nE sE =
       else
         PyTernary (PyBinary PyLte nv.expr (PyInt 0)) sv.expr
           (PyIndex sv.expr (PyCall (PyRaw "slice") [ nv.expr, PyNone ]))
-    fallback = PyCall (PyCall (modVar "Data.String.CodeUnits" fnName) [ nv.expr ]) [ sv.expr ]
+    fallback = PyCall (PyCall (modVar env2 "Data.String.CodeUnits" fnName) [ nv.expr ]) [ sv.expr ]
   in
     { stmts: rn.stmts <> rs.stmts <> nv.stmts <> sv.stmts
     , expr: PyTernary (PyCall (PyAttr sv.expr "isascii") []) sliceExpr fallback
@@ -113,7 +114,7 @@ emitSlice env lowerExpr bE eE sE =
     Tuple sv env3 = bindIfComplex "s" rs.expr env2
     fast = PyIndex sv.expr (PyCall (PyRaw "slice") [ bv.expr, ev.expr ])
     fallback = PyCall
-      (PyCall (PyCall (modVar "Data.String.CodeUnits" "slice") [ bv.expr ]) [ ev.expr ])
+      (PyCall (PyCall (modVar env3 "Data.String.CodeUnits" "slice") [ bv.expr ]) [ ev.expr ])
       [ sv.expr ]
   in
     { stmts: rb.stmts <> re.stmts <> rs.stmts <> bv.stmts <> ev.stmts <> sv.stmts
@@ -127,9 +128,13 @@ lookupMaybeTag (CodegenEnv e) ctorName defTag =
     Just info -> info.tag
     Nothing -> defTag
 
-modVar :: String -> String -> PyExpr
-modVar modName fnName =
-  PyVar (Qualified (Just (ModuleName modName)) (PyUserIdent (Ident fnName)))
+modVar :: CodegenEnv -> String -> String -> PyExpr
+modVar (CodegenEnv e) modName fnName =
+  let
+    targetMod = ModuleName modName
+    qual = if e.currentModule == targetMod then Nothing else Just targetMod
+  in
+    PyVar (Qualified qual (PyUserIdent (Ident fnName)))
 
 bindIfComplex
   :: String -> PyExpr -> CodegenEnv -> Tuple { stmts :: Array PyStmt, expr :: PyExpr } CodegenEnv

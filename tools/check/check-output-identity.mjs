@@ -4,6 +4,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 const parseArgs = (argv) => {
   const opts = {
@@ -57,16 +60,47 @@ const projectAbs = path.resolve(opts.project);
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-identity-'));
 
 try {
+  let workCwd = projectAbs;
+  const spagoYamlPath = path.join(projectAbs, 'spago.yaml');
+  if (fs.existsSync(spagoYamlPath) && !fs.existsSync(path.join(projectAbs, '.spago'))) {
+    const rawYaml = fs.readFileSync(spagoYamlPath, 'utf8');
+    if (/\bpackageSet\s*:/.test(rawYaml)) {
+      workCwd = path.join(tmpRoot, 'proj');
+      fs.cpSync(projectAbs, workCwd, {
+        recursive: true,
+        filter: (p) =>
+          !['output', '.spago', '.pypurs-cache', '.mu-cache'].includes(path.basename(p)),
+      });
+      const rewritten = rawYaml.replace(
+        /^(\s*path:\s*)(?:"([^"\n]+)"|'([^'\n]+)'|([^\s#\n]+))/gm,
+        (_m, prefix, q1, q2, bare) => {
+          const rel = q1 ?? q2 ?? bare;
+          return `${prefix}${JSON.stringify(path.resolve(projectAbs, rel))}`;
+        },
+      );
+      fs.writeFileSync(path.join(workCwd, 'spago.yaml'), rewritten, 'utf8');
+      const spagoBin = path.join(repoRoot, 'node_modules/.bin/spago');
+      execFileSync(fs.existsSync(spagoBin) ? spagoBin : 'spago', ['fetch'], {
+        cwd: workCwd,
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          PATH: `${path.join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}`,
+        },
+      });
+    }
+  }
+
   const outJs = path.join(tmpRoot, 'out-js');
   const outNative = path.join(tmpRoot, 'out-native');
   const commonFlags = ['--main', opts.main, '--no-cache', '--quiet', ...opts.extraFlags];
 
-  execFileSync('node', [jsBinAbs, '--output', outJs, ...commonFlags], {
-    cwd: projectAbs,
+  execFileSync('node', ['--stack-size=4096', jsBinAbs, '--output', outJs, ...commonFlags], {
+    cwd: workCwd,
     stdio: 'inherit',
   });
   execFileSync(nativeBinAbs, ['--output', outNative, ...commonFlags], {
-    cwd: projectAbs,
+    cwd: workCwd,
     stdio: 'inherit',
   });
 

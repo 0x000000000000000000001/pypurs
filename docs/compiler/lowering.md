@@ -1,0 +1,9 @@
+# TAST lowering
+
+`Pypurs.CodeGen.*` converts typed PBO `BackendSyntax` expressions into `PyAst`:
+
+- **Tuple ADT ABI (`Pypurs.CodeGen.Convert`):** lowers `SumType` constructors to tagged tuples `(tag, f0, ...)` (and 0-arity singletons `(tag,)`), `ProductType` constructors to untagged tuples `(f0, ...)`, and erases `newtype` completely.
+- **Zero-IIFE expression lowering (`Convert/Expr`, `Convert/Block`):** hoists local lets, nested `if`/`elif`/`else`, and pattern-match branches into enclosing Python statement lists rather than allocating inner `_blk()` closures, while preserving short-circuit evaluation for `and`/`or` and ternary expressions.
+- **Exact Int32 primitive lowering (`Pypurs.CodeGen.PrimOp`):** emits inline 32-bit wrapping arithmetic, elides redundant wraps across nested `+`/`-`/unary `-` via ring homomorphism, emits exact float64-to-Int32 multiplication (with direct `a * b` fast path when operand bounds prove `|k| <= 4194304`), and lowers bitwise ops and positive constant divisions directly.
+- **Direct TCO and Effect/ST loops (`Convert/Tco`, `Convert/Loops`, `Convert/Local`):** lowers self-tail-recursive functions directly to `while True:` with direct parameter rebinding, emits direct unboxed `_e` workers for internal `Effect` chains, uncurries local `LetRec` bindings, and lowers `ST.while`, `ST.for`, `ST.foreach`, `Effect.forE`, and `Effect.whileE` directly to native Python loops with inlined conditions.
+- **Stdlib intrinsics (`Pypurs.CodeGen.Intrinsics`, `Intrinsics/String`):** lowers hot core operations (`Data.Show.showIntImpl`, `Data.Enum.toCharCode`, `Data.String.CodeUnits.*`, `Data.String.Common.joinWith`, `Data.Array.*`, `Data.Functor.arrayMap`, `Data.Foldable.foldlArray`, `Data.Array.ST.*`, `Control.Monad.ST.Internal.run`) to clean native Python loops and builtins.

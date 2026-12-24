@@ -1,0 +1,467 @@
+name: check
+
+on:
+  push:
+    branches: [main, edge]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    env:
+      SHELLCHECK_REQUIRED: '1'
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      # Mirror the local dependency paths and revisions in tools/check/toolchain.json.
+      - name: Checkout pinned PBO fork
+        uses: actions/checkout@v4
+        with:
+          repository: 0x000000000000000000001/purescript-backend-optimizer
+          ref: a9956e7987bdddc73ec11586b6e8ceca64e4f273
+          path: purescript-backend-optimizer-pypurs
+
+      - name: Checkout pinned mu compiler
+        uses: actions/checkout@v4
+        with:
+          repository: 0x000000000000000000001/mu
+          ref: 478463ad9b3d5702130b385620ed957a28073a28
+          path: mu-pypurs
+
+      - name: Fetch pinned core pypurs-* libraries
+        run: node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pypurs/pypurs/package-lock.json
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install ruff and shellcheck
+        if: matrix.python == '3.13'
+        run: |
+          python3 -m pip install --upgrade ruff
+          sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Check pull request title
+        if: github.event_name == 'pull_request' && matrix.python == '3.13'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node tools/check/check-commit-msg.mjs "$PR_TITLE"
+
+      - name: Cache Spago global state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/spago.lock') }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check toolchain, formatting, conventions, docs, charts, shell, and Python quality
+        if: matrix.python == '3.13'
+        run: |
+          npm run check:toolchain
+          npm run format:check
+          npm run check:conventions
+          npm run check:source-map
+          npm run check:charts
+          npm run check:docs
+          npm run check:version-sync
+          npm run check:shell
+          npm run check:python
+
+      - name: Build JS host
+        run: npm run build
+
+      - name: Golden tests
+        run: npm run test:golden
+
+      - name: Codegen tests (Python ${{ matrix.python }})
+        run: |
+          set -o pipefail
+          npm run test:codegen 2>&1 | tee codegen-tests.log
+
+      - name: Smoke test CLI, install.sh, init, idiomatic FFI and examples (Python ${{ matrix.python }})
+        run: npm run test:smoke -- --bin bin/pypurs.js
+
+      - name: End-to-end test examples/task-list-api (Python ${{ matrix.python }})
+        run: node examples/task-list-api/test.mjs --bin bin/pypurs.js
+
+      - name: Verify clean working tree
+        if: matrix.python == '3.13'
+        run: test -z "$(git status --porcelain --untracked-files=no)"
+
+      - name: Upload codegen failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codegen-tests-python-${{ matrix.python }}
+          path: pypurs/pypurs/codegen-tests.log
+          if-no-files-found: ignore
+
+  native-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      # Mirror the local dependency paths and revisions in tools/check/toolchain.json.
+      - name: Checkout pinned PBO fork
+        uses: actions/checkout@v4
+        with:
+          repository: 0x000000000000000000001/purescript-backend-optimizer
+          ref: a9956e7987bdddc73ec11586b6e8ceca64e4f273
+          path: purescript-backend-optimizer-pypurs
+
+      - name: Checkout pinned mu compiler
+        uses: actions/checkout@v4
+        with:
+          repository: 0x000000000000000000001/mu
+          ref: 478463ad9b3d5702130b385620ed957a28073a28
+          path: mu-pypurs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: pypurs/pypurs/package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install ruff
+        run: python3 -m pip install --upgrade ruff
+
+      - name: Cache Spago global state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/spago.lock') }}
+
+      - name: Install Node dependencies and build JS host
+        run: |
+          npm ci
+          npm run build
+
+      - name: Fetch pinned core pypurs-* libraries
+        run: node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+
+      - name: Checkout pinned purust compiler and Rust support libraries
+        run: |
+          purust_url=$(node -p "require('./bootstrap-sources.json').nativeHost.purust.url")
+          purust_rev=$(node -p "require('./bootstrap-sources.json').nativeHost.purust.rev")
+          mkdir -p "$RUNNER_TEMP/purust-src"
+          git -C "$RUNNER_TEMP/purust-src" init -q
+          git -C "$RUNNER_TEMP/purust-src" remote add origin "${purust_url}"
+          git -C "$RUNNER_TEMP/purust-src" fetch --depth 1 origin "${purust_rev}"
+          git -C "$RUNNER_TEMP/purust-src" checkout -q FETCH_HEAD
+          node tools/build/fetch-native-deps.mjs \
+            --manifest "$RUNNER_TEMP/purust-src/bootstrap-sources.json" \
+            --prefix purust- \
+            --dest "$RUNNER_TEMP/purust-libs"
+
+      - name: Build pypurs-native (Rust)
+        env:
+          PURUST_BIN: ${{ runner.temp }}/purust-src/bin/purust
+          PURUST_JS: '1'
+          PURUST_LIBRARY_ROOT: ${{ runner.temp }}/purust-libs
+          PYPURS_PBO_DIR: ${{ github.workspace }}/purescript-backend-optimizer-pypurs
+          PYPURS_MU_DIR: ${{ github.workspace }}/mu-pypurs
+        run: |
+          bash tools/build/build-native.sh
+          (cd bin && sha256sum pypurs-native > pypurs-native-SHA256SUMS)
+
+      - name: Verify JS == Native byte-for-byte output identity
+        run: |
+          node tools/check/check-output-identity.mjs hosts --js bin/pypurs.js --native bin/pypurs-native --project examples/hello-world --bundle
+          node tools/check/check-output-identity.mjs hosts --js bin/pypurs.js --native bin/pypurs-native --project examples/hello-world --dev
+          node tools/check/check-output-identity.mjs hosts --js bin/pypurs.js --native bin/pypurs-native --project examples/hello-ffi --bundle
+          node tools/check/check-output-identity.mjs hosts --js bin/pypurs.js --native bin/pypurs-native --project examples/task-list-api --bundle
+
+      - name: Smoke test native binary and task-list-api
+        run: |
+          npm run test:smoke -- --bin bin/pypurs-native
+          node examples/task-list-api/test.mjs --bin bin/pypurs-native
+
+      - name: Stress-test self-compilation corpus (Release + --dev, py_compile + ruff)
+        run: node tools/test/self-compile-corpus.mjs --bin bin/pypurs-native
+
+      - name: Upload pypurs-native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypurs-native-linux-amd64
+          path: |
+            pypurs/pypurs/bin/pypurs-native
+            pypurs/pypurs/bin/pypurs-native-SHA256SUMS
+          retention-days: 1
+
+  passing-fixtures:
+    needs: native-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pypurs/pypurs/package-lock.json
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Download and verify pypurs-native
+        uses: actions/download-artifact@v4
+        with:
+          name: pypurs-native-linux-amd64
+          path: pypurs/pypurs/bin
+
+      - name: Cache Spago global state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-passing-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/bootstrap-sources.json') }}
+
+      - name: Verify checksum, install deps, and fetch core pypurs-* libraries
+        run: |
+          (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
+          chmod +x bin/pypurs-native
+          npm ci --ignore-scripts
+          node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+
+      - name: Run passing fixtures shard ${{ matrix.shard }}/4 (Release modular + bundle, Python ${{ matrix.python }})
+        run: node tools/test/run-passing.mjs --bin bin/pypurs-native --mode both -j 2 --shard ${{ matrix.shard }}/4
+
+      - name: Run passing fixtures shard ${{ matrix.shard }}/4 (--dev modular, Python ${{ matrix.python }})
+        run: node tools/test/run-passing.mjs --bin bin/pypurs-native --dev --mode modular -j 2 --shard ${{ matrix.shard }}/4
+
+  library-tests:
+    needs: native-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pypurs/pypurs/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download pypurs-native
+        uses: actions/download-artifact@v4
+        with:
+          name: pypurs-native-linux-amd64
+          path: pypurs/pypurs/bin
+
+      - name: Cache Spago global state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-libs-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/bootstrap-sources.json') }}
+
+      - name: Verify checksum, install deps, and fetch all pinned pypurs-* libraries
+        run: |
+          (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
+          chmod +x bin/pypurs-native
+          npm ci --ignore-scripts
+          node tools/libs/fetch-pypurs-libs.mjs --dest ..
+
+      - name: Run sibling pypurs-* library test suites shard ${{ matrix.shard }}/4 (modular + bundle)
+        run: node tools/test/run-library-tests.mjs --all --bin bin/pypurs-native --shard ${{ matrix.shard }}/4
+
+  benchmark-guard:
+    needs: native-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pypurs/pypurs/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download pypurs-native
+        uses: actions/download-artifact@v4
+        with:
+          name: pypurs-native-linux-amd64
+          path: pypurs/pypurs/bin
+
+      - name: Cache Spago global state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/spago-nodejs
+            ~/.cache/spago
+          key: spago-bench-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/bootstrap-sources.json') }}
+
+      - name: Fetch pinned polypurs and pypurs-* libraries
+        run: |
+          (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
+          chmod +x bin/pypurs-native
+          npm ci --ignore-scripts
+          polypurs_url="$(node -p "require('./bootstrap-sources.json').benchmark.polypurs.url")"
+          polypurs_rev="$(node -p "require('./bootstrap-sources.json').benchmark.polypurs.rev")"
+          mkdir -p ../../polypurs
+          git -C ../../polypurs init -q
+          git -C ../../polypurs remote add origin "$polypurs_url"
+          git -C ../../polypurs fetch --depth 1 origin "$polypurs_rev"
+          git -C ../../polypurs checkout -q FETCH_HEAD
+          node tools/libs/fetch-pypurs-libs.mjs --dest ..
+
+      - name: Run polypurs compile and runtime guardrails (150/150 oracles)
+        run: node tools/test/ci-benchmark-guard.mjs --bin bin/pypurs-native --polypurs ../../polypurs --lib-root .. --json bench-guard.json
+
+      - name: Upload benchmark guardrail report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-guard-report
+          path: pypurs/pypurs/bench-guard.json
+          retention-days: 7
+
+  private-corpus-gate:
+    needs: native-build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRIVATE_CORPUS_TOKEN: ${{ secrets.PRIVATE_CORPUS_TOKEN }}
+      PRIVATE_CORPUS_REPO: ${{ secrets.PRIVATE_CORPUS_REPO }}
+      REQUIRE_PRIVATE_CORPUS: ${{ vars.REQUIRE_PRIVATE_CORPUS }}
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Dispatch and await sanitized private corpus validation
+        run: >-
+          node tools/check/private-corpus-gate.mjs
+          --mode dispatch
+          --backend pypurs
+          --sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          --artifact pypurs-native-linux-amd64
+          --asset-pattern pypurs-native
+
+  nix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: pypurs/pypurs
+    steps:
+      - name: Checkout pypurs
+        uses: actions/checkout@v4
+        with:
+          path: pypurs/pypurs
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Nix flake check
+        run: nix flake check --print-build-logs
+
+      - name: Nix build
+        run: nix build .#default --print-build-logs
+
+      - name: Nix dev shell
+        run: nix develop .#default --command sh -c 'purs --version && spago --version && python3 --version && ruff --version && node --version'

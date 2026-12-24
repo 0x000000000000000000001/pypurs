@@ -20,7 +20,7 @@ import Data.String.Pattern (Pattern(..))
 import Pypurs.Budget as Budget
 
 pypursVersion :: String
-pypursVersion = "0.1.0"
+pypursVersion = "1.0.0"
 
 data EmissionMode
   = EmitModular

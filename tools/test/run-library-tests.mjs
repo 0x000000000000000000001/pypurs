@@ -27,7 +27,16 @@ const MANIFEST = JSON.parse(
 );
 
 function parseArgs(argv) {
-  const opts = { all: false, tier: null, pkgs: [], dev: false, jsHost: false, keepTmp: false };
+  const opts = {
+    all: false,
+    tier: null,
+    pkgs: [],
+    dev: false,
+    jsHost: false,
+    keepTmp: false,
+    bin: PYPURS_BIN,
+    shard: null,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--all') opts.all = true;
@@ -35,7 +44,15 @@ function parseArgs(argv) {
     else if (a === '--js') opts.jsHost = true;
     else if (a === '--keep-tmp') opts.keepTmp = true;
     else if (a === '--tier' && i + 1 < argv.length) opts.tier = Number(argv[++i]);
-    else if (!a.startsWith('-')) opts.pkgs.push(a);
+    else if (a === '--bin' && i + 1 < argv.length) opts.bin = path.resolve(argv[++i]);
+    else if (a === '--shard' && i + 1 < argv.length) {
+      const m = /^(\d+)\/(\d+)$/.exec(argv[++i]);
+      if (!m) throw new Error('--shard must be K/N (1-indexed, e.g. 1/4)');
+      const index = Number(m[1]);
+      const total = Number(m[2]);
+      if (index < 1 || index > total) throw new Error(`Invalid shard ${index}/${total}`);
+      opts.shard = { index, total };
+    } else if (!a.startsWith('-')) opts.pkgs.push(a);
     else throw new Error(`Unknown option: ${a}`);
   }
   return opts;
@@ -158,7 +175,12 @@ function testPackage(pkg, pythons, opts) {
     const env = { ...process.env };
     if (opts.jsHost) env.PYPURS_JS = '1';
 
-    execFileSync(PYPURS_BIN, args, { cwd: tmp, env, stdio: 'pipe' });
+    const isJsBin = opts.bin.endsWith('.js');
+    execFileSync(
+      isJsBin ? process.execPath : opts.bin,
+      isJsBin ? ['--stack-size=4096', opts.bin, ...args] : args,
+      { cwd: tmp, env, stdio: 'pipe' },
+    );
 
     const modEntry = path.join(tmp, 'output', pkg.main, 'main.py');
     const bundleEntry = path.join(tmp, 'output', pkg.main, 'main.bundle.py');
@@ -208,8 +230,12 @@ if (!opts.all) {
   }
 }
 
+if (opts.shard) {
+  targets = targets.filter((_, idx) => idx % opts.shard.total === opts.shard.index - 1);
+}
+
 console.log(
-  `Testing ${targets.length} pypurs-* libraries on ${pythons.map((p) => `${p.bin} (${p.version})`).join(', ')}...`,
+  `Testing ${targets.length} pypurs-* libraries${opts.shard ? ` (shard ${opts.shard.index}/${opts.shard.total})` : ''} on ${pythons.map((p) => `${p.bin} (${p.version})`).join(', ')}...`,
 );
 let passed = 0;
 const failed = [];
