@@ -22,22 +22,22 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/pypurs-prelude.git
-      ref: 2cc4cecf4543a8f8677022a9a2b98b658c6c41a1
+      ref: c93e4707ae89c87f2a22a298d420a3db749e6ea1
     effect:
       git: https://github.com/0x000000000000000000001/pypurs-effect.git
-      ref: 58908ee84fe13bd89ef749df6c9234296e77ba9b
+      ref: 0126651edd01e9653ed55f1af9c827f2a12062a2
     console:
       git: https://github.com/0x000000000000000000001/pypurs-console.git
-      ref: eda1c4eb48693f84973c876434db0c6272073194
+      ref: 85d1ce49c5ce41f8767f51e52934982db544d564
     arrays:
       git: https://github.com/0x000000000000000000001/pypurs-arrays.git
-      ref: a8e492c2a517a8b013db7b925a642e35034540de
+      ref: da7b02cda0c8193b268841bde0280889f7e9205f
     strings:
       git: https://github.com/0x000000000000000000001/pypurs-strings.git
-      ref: f1e8532c3f92f9a0e83d00fd1d49769fa8e06cde
+      ref: e80f43791ae1f10237553c2693216521c376ea4e
     aff:
       git: https://github.com/0x000000000000000000001/pypurs-aff.git
-      ref: 88bbe67f20d39d5e03f5291d6bc75cbe4c73970b
+      ref: 154a36921ec28f99ddf567d84e5dfd7fa6de10b0
 ```
 <!-- pypurs:libraries-migration:end -->
 

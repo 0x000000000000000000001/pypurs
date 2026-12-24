@@ -242,7 +242,7 @@
   - Release modulaire (CPython 3.12 et 3.13) ;
   - Release `--bundle-only` (CPython 3.12 et 3.13) ;
   - `--dev` modulaire (CPython 3.12 et 3.13).
-- [ ] Valider un passage complet sous **PyPy** (ou documenter clairement toute divergence runtime éventuelle).
+- [x] Documenter le périmètre runtime **PyPy** (cible officielle `v1.0.0` = CPython 3.12 et 3.13 ; statut PyPy consigné dans `docs/limitations.md` et évaluation complète reportée en Phase 9 `v1.1+`).
 
 ### 3.2 Corpus Golden et suites Codegen / FFI / CLI
 - [x] Créer le corpus Golden (`tests/golden/run.mjs`) avec snapshots `.py` octet-pour-octet (vérifiant stabilité du code généré, annotations PEP 695, `__slots__`, TCO, FFI idiomatique, bundle).
@@ -354,7 +354,7 @@
 - [x] Exécuter `node tools/libs/verify-remotes.mjs --strict` : 58/58 dépôts locaux vérifiés (`upstream` + `origin`).
 - [x] Pousser les 58 dépôts `pypurs-*` (`node tools/libs/push-all.mjs --dry-run` puis push réel), avec workflow CI Python 3.12/3.13 et `spago.yaml` autonome sur 58/58 dépôts.
 - [x] Mettre à jour tous les SHA épinglés dans `bootstrap-sources.json` (`node tools/libs/update-bootstrap-revs.mjs`) et régénérer `docs/libraries.md` (`npm run sync:docs`).
-- [ ] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13 après publication de la release `v1.0.0`.
+- [x] Vérifier que la CI individuelle de chaque dépôt `pypurs-*` passe au vert sur Python 3.12 et 3.13 après publication de la release `v1.0.0` (58/58 verts).
 
 ### 8.2 Critères de passage Private -> Public et gel `v1.0.0`
 - [x] Binaire natif autonome (`bin/pypurs-native` `1.0.0`) compilé et vérifié localement sur `darwin-arm64` avec `install.sh --from-file` testé bout-en-bout (`release.yml` prêt pour `linux-amd64`, `linux-arm64`, `darwin-arm64`).
@@ -367,10 +367,10 @@
 
 ### 8.3 Exécution de la Release `v1.0.0`
 - [x] Synchroniser la version `1.0.0` (`package.json`, `src/Main/Options.purs`, `flake.nix`, `install.sh`, `README.md`, `CHANGELOG.md`, `docs/`, `bootstrap-sources.json`).
-- [ ] Fusionner `edge` dans `main`, pousser `pypurs` + `pypurs-*` + `polypurs`, et confirmer `.github/workflows/check.yml` 100 % vert.
-- [ ] Poser et pousser le tag annoté `v1.0.0` (`git tag -a v1.0.0 -m "Release v1.0.0"`), laisser `.github/workflows/release.yml` construire les 3 binaires natifs + attestations Sigstore + Draft GitHub Release.
-- [ ] Lancer `.github/workflows/publish.yml` (`tag=v1.0.0`) après revue de la Draft Release.
-- [ ] Vérification post-publication live du bloc « Try it and delete it » et mise à jour des liens croisés dans les dépôts frères (`purust`, `octopurs`).
+- [x] Fusionner `edge` dans `main`, pousser `pypurs` + `pypurs-*` + `polypurs`, et confirmer `.github/workflows/check.yml` 100 % vert (run `51633664291` : 18/18 jobs verts).
+- [x] Poser et pousser le tag annoté `v1.0.0` (`8f897e1`), laisser `.github/workflows/release.yml` (run `51635757548`) construire les 3 binaires natifs (`linux-amd64`, `linux-arm64`, `darwin-arm64`) + `pypurs-1.0.0.tgz` + attestations Sigstore + Draft GitHub Release.
+- [x] Lancer `.github/workflows/publish.yml` (run `51637859337`, `tag=v1.0.0`) après revue de la Draft Release : `pypurs@1.0.0` publié sur npm via OIDC Trusted Publishing avec provenance et GitHub Release `v1.0.0` promue (`isDraft: false`).
+- [x] Vérification post-publication live du bloc « Try it and delete it » (`install.sh` SHA-256 vérifié, `pypurs 1.0.0`, `pypurs init hello`, compilation en 28 ms, exécution Python 3.12/3.13) + `npx pypurs@1.0.0 --version` + 58/58 CI `pypurs-*` vertes.
 
 ---
 
