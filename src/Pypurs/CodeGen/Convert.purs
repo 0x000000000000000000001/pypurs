@@ -59,7 +59,7 @@ import PureScript.Backend.Optimizer.CoreFn
   , Qualified(..)
   , ReExport(..)
   )
-import PureScript.Backend.Optimizer.Semantics (CtorMeta, DataTypeMeta, NeutralExpr)
+import PureScript.Backend.Optimizer.Semantics (DataTypeMeta, NeutralExpr)
 
 codegenModule
   :: CodegenOptions
@@ -114,7 +114,7 @@ assembleModule
   -> Array PyStmt
   -> TopGroupResult
   -> CodegenResult
-assembleModule options mod dataTypes foreignIdents ctors built =
+assembleModule options mod _dataTypes foreignIdents ctors built =
   let
     usage = collectStmtsUsage (ctors <> built.stmts)
     localExportSet = Set.fromFoldable (map fst (mod.bindings >>= _.bindings))
@@ -123,9 +123,7 @@ assembleModule options mod dataTypes foreignIdents ctors built =
     reExportDeps = Set.fromFoldable (map _.mod reExportsArr)
     imports =
       Array.sort (Array.fromFoldable (Set.delete mod.name (Set.union usage.deps reExportDeps)))
-    ctorClassIds = Array.concatMap
-      (\(Tuple _ dm) -> map (PyCtorIdent <<< fst) (Map.toUnfoldable dm.constructors :: Array _))
-      dataTypes
+    ctorClassIds = []
     localExports =
       ctorClassIds
         <> map PyUserIdent (Array.filter (isPublic options) (map fst (mod.bindings >>= _.bindings)))
@@ -178,14 +176,7 @@ buildForeignDecls modName mbFfiInfo entries env0 =
       { env: env1, stmts: acc.stmts <> res.stmts, workers: w1, arities: a1 }
 
 codegenCtorClasses :: ProperName -> DataTypeMeta -> Array PyStmt
-codegenCtorClasses _ dm =
-  map mkOne (Map.toUnfoldable dm.constructors :: Array (Tuple Ident CtorMeta))
-  where
-  mkOne (Tuple ctorIdent meta) =
-    let
-      slots = Array.mapWithIndex (\i _ -> "_" <> show i) meta.fields
-    in
-      PyClass { name: PyCtorIdent ctorIdent, slots, tag: meta.tag }
+codegenCtorClasses _ _ = []
 
 type TopGroupResult =
   { env :: CodegenEnv

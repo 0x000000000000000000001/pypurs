@@ -62,11 +62,6 @@ emitTopClassified env ident rawExpr conv =
         in
           { env, stmts: [ workerDef, PyAssign (localVar (PyUserIdent ident)) curried ] }
       _ -> case tcoExpr of
-        TcoExpr _ (CtorDef _ _ tag []) ->
-          { env
-          , stmts:
-              [ PyAssign (localVar (PyUserIdent ident)) (PyCall (localVar (PyCtorIdent tag)) []) ]
-          }
         TcoExpr _ (Abs args body) | [ param ] <- NonEmptyArray.toArray args ->
           let
             res = freshNames RefStrict env [ param ]

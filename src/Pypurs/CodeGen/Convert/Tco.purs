@@ -97,6 +97,7 @@ mkTcoLoopMode tcoIdent tcoRefs tco baseMode =
     (pushTcoScope (Tuple tcoIdent tcoRefs) baseMode)
       { directTco = isDirect
       , currentLoop = Just tcoIdent
+      , loopParams = Nothing
       , tcoCatch = tcoCatch
       }
 
@@ -130,12 +131,21 @@ codegenSingleTco emitBlock isTopLevel mode env tcoIdent fnIdent b =
     arity = NonEmptyArray.length b.arguments
     { value: paramIds, accum: envBody } = freshNames RefStrict env b.arguments
     paramPyIds = map PyUserIdent (NonEmptyArray.toArray paramIds)
-    argVars = Array.mapWithIndex (\i _ -> tcoArgIdent tcoIdent i) paramPyIds
-    initAssigns = Array.zipWith (\v p -> PyAssign (localVar v) (localVar p)) argVars paramPyIds
-    bindLocals = Array.zipWith (\p v -> PyAssign (localVar p) (localVar v)) paramPyIds argVars
-    bodyStmts = emitBlock mode envBody b.body
-    loopStmt = PyWhile (PyBool true) (bindLocals <> bodyStmts)
-    fullBody = initAssigns <> [ loopStmt ]
+    fullBody =
+      if mode.directTco then
+        let
+          bodyStmts = emitBlock (mode { loopParams = Just paramPyIds }) envBody b.body
+        in
+          [ PyWhile (PyBool true) bodyStmts ]
+      else
+        let
+          argVars = Array.mapWithIndex (\i _ -> tcoArgIdent tcoIdent i) paramPyIds
+          initAssigns = Array.zipWith (\v p -> PyAssign (localVar v) (localVar p)) argVars
+            paramPyIds
+          bindLocals = Array.zipWith (\p v -> PyAssign (localVar p) (localVar v)) paramPyIds argVars
+          bodyStmts = emitBlock mode envBody b.body
+        in
+          initAssigns <> [ PyWhile (PyBool true) (bindLocals <> bodyStmts) ]
   in
     if arity == 1 then
       [ PyDef { name: PyUserIdent fnIdent, params: paramPyIds, body: fullBody } ]
@@ -202,8 +212,8 @@ codegenMultiTco emitBlock _isTopLevel mode env tcoIdent arr =
 
 -- | Emit tail-call jump statements (direct `continue` for innermost loop,
 -- | or `TcoJump` sentinel return when jumping out of a nested `def` join).
-codegenTcoJump :: Maybe Ident -> TcoPop -> Array PyExpr -> Array PyStmt
-codegenTcoJump currentLoop pop args =
+codegenTcoJump :: Maybe Ident -> Maybe (Array PyIdent) -> TcoPop -> Array PyExpr -> Array PyStmt
+codegenTcoJump currentLoop loopParams pop args =
   if currentLoop /= Just pop.ident then
     [ PyReturn
         ( Just
@@ -215,7 +225,9 @@ codegenTcoJump currentLoop pop args =
   else
     let
       isMulti = NonEmptyArray.length pop.group > 1
-      assignTargets = Array.mapWithIndex (\i _ -> tcoArgIdent pop.ident i) args
+      assignTargets = case loopParams of
+        Just ps | not isMulti && Array.length ps == Array.length args -> ps
+        _ -> Array.mapWithIndex (\i _ -> tcoArgIdent pop.ident i) args
       argStmts =
         if Array.length args == 0 then []
         else if Array.length args == 1 then

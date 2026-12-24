@@ -136,7 +136,7 @@ planSelfKeys ctx modules = do
 
 hashContext :: CacheContext -> String
 hashContext ctx = Bin.sha256Utf8 $ String.joinWith "\n"
-  [ "pypurs-cache-v2"
+  [ "pypurs-cache-v3"
   , ctx.pypursVersion
   , if ctx.devMode then "dev" else "release"
   , ctx.directivesHash

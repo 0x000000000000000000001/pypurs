@@ -1,20 +1,15 @@
 -- | Lower PBO statement blocks, Let/LetRec, Branches, Effects, and native Python loops.
 module Pypurs.CodeGen.Convert.Block
-  ( Lowered
-  , BlockCallbacks
+  ( module LocalReExport
   , codegenBlockStatements
-  , isLazyBinding
-  , classifyFn
-  , ensureNonEmpty
   ) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (foldl, foldr)
+import Data.Foldable (any, foldl, foldr)
 import Data.Maybe (Maybe(..))
-import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..), uncurry)
 import Pypurs.CodeGen.Convert.Env
   ( BlockMode
@@ -30,11 +25,31 @@ import Pypurs.CodeGen.Convert.Env
   , freshName
   , freshNames
   , localVar
+  , lookupEffectWorker
   , pureMode
   , pushTcoJoin
   , registerLocalWorker
+  , workerIdentFor
   )
+import Pypurs.CodeGen.Convert.Local
+  ( BlockCallbacks
+  , classifyFn
+  , emitEffectStep
+  , emitLazyLocalBinding
+  , emitLocalClassified
+  , emitPrimEffectExpr
+  , ensureNonEmpty
+  , isLazyBinding
+  )
+import Pypurs.CodeGen.Convert.Local
+  ( BlockCallbacks
+  , Lowered
+  , classifyFn
+  , ensureNonEmpty
+  , isLazyBinding
+  ) as LocalReExport
 import Pypurs.CodeGen.Convert.Loops (tryEmitEffectLoop)
+import Pypurs.CodeGen.Intrinsics as Intrinsics
 import Pypurs.CodeGen.Convert.Tco
   ( codegenTcoJump
   , codegenTcoMutualLoop
@@ -45,35 +60,14 @@ import Pypurs.CodeGen.Convert.Tco
   , toTcoJoin
   )
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyStmt(..))
-import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.Codegen.Tco
   ( TcoAnalysis(..)
   , TcoExpr(..)
   , TcoRef(..)
   )
 import PureScript.Backend.Optimizer.Codegen.Tco as Tco
-import PureScript.Backend.Optimizer.CoreFn
-  ( Ident
-  , Literal(..)
-  , ModuleName
-  , Qualified(..)
-  )
-import PureScript.Backend.Optimizer.Syntax
-  ( BackendEffect(..)
-  , BackendSyntax(..)
-  , Level
-  , Pair(..)
-  )
-
-type Lowered = { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
-
-type BlockCallbacks =
-  { lowerExpr :: CodegenEnv -> TcoExpr -> Lowered
-  , lowerMany ::
-      CodegenEnv
-      -> Array TcoExpr
-      -> { stmts :: Array PyStmt, exprs :: Array PyExpr, env :: CodegenEnv }
-  }
+import PureScript.Backend.Optimizer.CoreFn (Ident, ModuleName, Qualified(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level, Pair(..))
 
 -- | Lower a TcoExpr in statement position (flat Python statements, zero IIFE overhead).
 codegenBlockStatements :: BlockCallbacks -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt
@@ -88,7 +82,7 @@ codegenBlockStatements cb = go []
       acc <> codegenBranches cb mode env (NonEmptyArray.toArray branches) fallback
     EffectBind ident lvl eff body | mode.effect ->
       let
-        Tuple effStmts env1 = emitEffectStep cb env eff ident lvl
+        Tuple effStmts env1 = emitEffectStep codegenBlockStatements cb env eff ident lvl
       in
         go (acc <> effStmts) mode env1 body
     EffectPure a | mode.effect ->
@@ -100,36 +94,66 @@ codegenBlockStatements cb = go []
         r = emitPrimEffectExpr cb env pe
       in
         emitFinalExpr (acc <> r.stmts) mode r.expr
-    App fn args | mode.tco, Just pop <- matchTcoCall mode e.currentModule fn ->
-      let
-        rArgs = cb.lowerMany env (NonEmptyArray.toArray args)
-      in
-        acc <> rArgs.stmts <> codegenTcoJump mode.currentLoop pop rArgs.exprs
-    App fn args
-      | mode.effect
-      , Just loopStmts <-
-          tryEmitEffectLoop { lowerExpr: cb.lowerExpr, emitBlock: codegenBlockStatements cb }
-            mode
-            env
-            fn
-            (NonEmptyArray.toArray args) ->
-          acc <> loopStmts
+    App fn args ->
+      stepApp cb go acc mode env e.currentModule tcoExpr fn args
     UncurriedEffectApp fn args | mode.effect ->
-      let
-        rFn = cb.lowerExpr env fn
-        rArgs = cb.lowerMany rFn.env args
-      in
-        emitFinalExpr (acc <> rFn.stmts <> rArgs.stmts) mode (PyCall rFn.expr rArgs.exprs)
+      case Intrinsics.tryUncurriedEffectIntrinsic env cb fn args of
+        Just r -> emitFinalExpr (acc <> r.stmts) mode r.expr
+        Nothing ->
+          let
+            rFn = cb.lowerExpr env fn
+            rArgs = cb.lowerMany rFn.env args
+          in
+            emitFinalExpr (acc <> rFn.stmts <> rArgs.stmts) mode (PyCall rFn.expr rArgs.exprs)
     Typed _ inner ->
       go acc mode env inner
     _ ->
-      if mode.effect then
-        let
-          r = cb.lowerExpr env tcoExpr
-        in
-          emitFinalExpr (acc <> r.stmts) mode (PyCall r.expr [])
-      else
-        emitReturn cb acc mode env tcoExpr
+      emitFallback cb acc mode env tcoExpr
+
+stepApp
+  :: BlockCallbacks
+  -> (Array PyStmt -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt)
+  -> Array PyStmt
+  -> BlockMode
+  -> CodegenEnv
+  -> ModuleName
+  -> TcoExpr
+  -> TcoExpr
+  -> NonEmptyArray.NonEmptyArray TcoExpr
+  -> Array PyStmt
+stepApp cb _go acc mode env curMod tcoExpr fn args
+  | mode.tco
+  , Just pop <- matchTcoCall mode curMod fn =
+      let
+        rArgs = cb.lowerMany env (NonEmptyArray.toArray args)
+      in
+        acc <> rArgs.stmts <> codegenTcoJump mode.currentLoop mode.loopParams pop rArgs.exprs
+  | mode.effect
+  , Just loopStmts <-
+      tryEmitEffectLoop { lowerExpr: cb.lowerExpr, emitBlock: codegenBlockStatements cb }
+        mode
+        env
+        fn
+        (NonEmptyArray.toArray args) =
+      acc <> loopStmts
+  | mode.effect
+  , Just { worker, arity } <- lookupEffectWorker env fn
+  , Array.length (NonEmptyArray.toArray args) == arity =
+      let
+        rArgs = cb.lowerMany env (NonEmptyArray.toArray args)
+      in
+        emitFinalExpr (acc <> rArgs.stmts) mode (PyCall worker rArgs.exprs)
+  | otherwise = emitFallback cb acc mode env tcoExpr
+
+emitFallback :: BlockCallbacks -> Array PyStmt -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt
+emitFallback cb acc mode env tcoExpr =
+  if mode.effect then
+    let
+      r = cb.lowerExpr env tcoExpr
+    in
+      emitFinalExpr (acc <> r.stmts) mode (PyCall r.expr [])
+  else
+    emitReturn cb acc mode env tcoExpr
 
 stepLetRec
   :: BlockCallbacks
@@ -164,24 +188,55 @@ stepLetRec cb go acc mode env curMod role lvl bindings body =
         bodyMode = if isJoin then foldr pushTcoJoin mode locals else mode
       in
         go (acc <> loopStmts) bodyMode envWorkers body
-    Nothing ->
-      let
-        group = map (\(Tuple id_ _) -> CodegenLocal (Just id_) lvl) (NonEmptyArray.toArray bindings)
-        part = NonEmptyArray.partition (isLazyBinding curMod group) bindings
-        resLazy = freshBindingGroup RefLazy lvl env part.no
-        resStrict = freshBindingGroup RefStrict lvl resLazy.accum part.yes
-        strictAcc = foldl
-          ( \a item ->
-              let
-                r = emitLocalBinding cb a.env item
-              in
-                { env: r.env, stmts: a.stmts <> r.stmts }
-          )
-          { env: resStrict.accum, stmts: [] }
-          resStrict.value
-        lazyStmts = Array.concatMap (emitLazyLocalBinding cb strictAcc.env) resLazy.value
-      in
-        go (acc <> strictAcc.stmts <> lazyStmts) mode strictAcc.env body
+    Nothing -> stepLetRecNonTco cb go acc mode env curMod lvl bindings body
+
+stepLetRecNonTco
+  :: BlockCallbacks
+  -> (Array PyStmt -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt)
+  -> Array PyStmt
+  -> BlockMode
+  -> CodegenEnv
+  -> ModuleName
+  -> Level
+  -> NonEmptyArray.NonEmptyArray (Tuple Ident TcoExpr)
+  -> TcoExpr
+  -> Array PyStmt
+stepLetRecNonTco cb go acc mode env curMod lvl bindings body =
+  let
+    group = map (\(Tuple id_ _) -> CodegenLocal (Just id_) lvl) (NonEmptyArray.toArray bindings)
+    part = NonEmptyArray.partition (isLazyBinding curMod group) bindings
+    resLazy = freshBindingGroup RefLazy lvl env part.no
+    resStrict = freshBindingGroup RefStrict lvl resLazy.accum part.yes
+    origStrictIds = map (\(Tuple origId _) -> origId) part.yes
+    classifiedStrict = Array.zipWith
+      (\origId (Tuple freshId ex) -> { origId, freshId, ex, conv: classifyFn ex })
+      origStrictIds
+      resStrict.value
+    envReg = foldl
+      ( \a item -> case item.conv of
+          Just conv -> registerLocalWorker (CodegenLocal (Just item.origId) lvl)
+            (workerIdentFor item.freshId conv)
+            conv
+            a
+          Nothing -> a
+      )
+      resStrict.accum
+      classifiedStrict
+    strictAcc = foldl
+      ( \a item ->
+          let
+            r = emitLocalClassified codegenBlockStatements cb a.env item.freshId item.ex
+              item.conv
+          in
+            { env: r.env, stmts: a.stmts <> r.stmts }
+      )
+      { env: envReg, stmts: [] }
+      classifiedStrict
+    lazyStmts = Array.concatMap
+      (emitLazyLocalBinding codegenBlockStatements cb strictAcc.env)
+      resLazy.value
+  in
+    go (acc <> strictAcc.stmts <> lazyStmts) mode strictAcc.env body
 
 stepLet
   :: BlockCallbacks
@@ -202,12 +257,20 @@ stepLet cb go acc mode env role ident lvl binding body =
         Tuple joinId env1 = freshName RefStrict ident lvl env
         resParams = freshNames RefStrict env1 join.arguments
         pyParams = map PyUserIdent resParams.value
-        joinMode = mode { currentLoop = Nothing, tcoCatch = Nothing }
+        joinMode = mode { currentLoop = Nothing, loopParams = Nothing, tcoCatch = Nothing }
         joinBody = codegenBlockStatements cb joinMode resParams.accum join.body
         joinDef = PyDef
           { name: PyUserIdent joinId, params: pyParams, body: ensureNonEmpty joinBody }
       in
         go (Array.snoc acc joinDef) (pushTcoJoin (Tuple ident lvl) mode) env1 body
+    Nothing
+      | mode.effect
+      , TcoExpr _ (EffectBind outId outLvl (TcoExpr _ (Local refId refLvl)) rest) <- body
+      , refId == ident && refLvl == lvl && not (mentionsLocal ident lvl rest) ->
+          let
+            Tuple effStmts env1 = emitEffectStep codegenBlockStatements cb env binding outId outLvl
+          in
+            go (acc <> effStmts) mode env1 rest
     Nothing ->
       let
         rBind = cb.lowerExpr env binding
@@ -216,33 +279,12 @@ stepLet cb go acc mode env role ident lvl binding body =
       in
         go (acc <> rBind.stmts <> [ assignStmt ]) mode env1 body
 
-emitLocalBinding
-  :: BlockCallbacks
-  -> CodegenEnv
-  -> Tuple Ident TcoExpr
-  -> { env :: CodegenEnv, stmts :: Array PyStmt }
-emitLocalBinding cb env (Tuple freshId ex) =
-  let
-    r = cb.lowerExpr env ex
-    stmts = case Array.unsnoc r.stmts, r.expr of
-      Just { init, last: PyDef d }, PyVar (Qualified Nothing eName) | d.name == eName ->
-        case d.name of
-          PyGenIdent _ -> Array.snoc init (PyDef (d { name = PyUserIdent freshId }))
-          _ -> Array.snoc r.stmts (PyAssign (localVar (PyUserIdent freshId)) r.expr)
-      _, _ -> Array.snoc r.stmts (PyAssign (localVar (PyUserIdent freshId)) r.expr)
-  in
-    { env: r.env, stmts }
-
-emitLazyLocalBinding :: BlockCallbacks -> CodegenEnv -> Tuple Ident TcoExpr -> Array PyStmt
-emitLazyLocalBinding cb env (Tuple freshId ex) =
-  let
-    initId = PySuffixedIdent freshId "init"
-    lazyId = PySuffixedIdent freshId "lazy"
-    body = codegenBlockStatements cb pureMode env ex
-    initDef = PyDef { name: initId, params: [], body: ensureNonEmpty body }
-    bindCall = PyRuntimeCall RN.bindingHelper [ PyStr (unwrap freshId), localVar initId ]
-  in
-    [ initDef, PyAssign (localVar lazyId) bindCall ]
+mentionsLocal :: Maybe Ident -> Level -> TcoExpr -> Boolean
+mentionsLocal ident lvl = check
+  where
+  check (TcoExpr _ syn) = case syn of
+    Local i l -> i == ident && l == lvl
+    other -> any check other
 
 registerLocalTco :: Level -> CodegenEnv -> Tuple Ident TcoBinding -> CodegenEnv
 registerLocalTco lvl env (Tuple freshId b) =
@@ -279,62 +321,6 @@ alwaysExits stmts = case Array.last stmts of
   Just (PyIf _ t e) -> not (Array.null e) && alwaysExits t && alwaysExits e
   _ -> false
 
-emitEffectStep
-  :: BlockCallbacks
-  -> CodegenEnv
-  -> TcoExpr
-  -> Maybe Ident
-  -> Level
-  -> Tuple (Array PyStmt) CodegenEnv
-emitEffectStep cb env rawEff mbIdent lvl =
-  let
-    eff = unwrapTyped rawEff
-    r = case eff of
-      TcoExpr _ (PrimEffect pe) -> emitPrimEffectExpr cb env pe
-      TcoExpr _ (EffectPure a) -> cb.lowerExpr env a
-      TcoExpr _ (UncurriedEffectApp fn args) ->
-        let
-          rFn = cb.lowerExpr env fn
-          rArgs = cb.lowerMany rFn.env args
-        in
-          { expr: PyCall rFn.expr rArgs.exprs, stmts: rFn.stmts <> rArgs.stmts, env: rArgs.env }
-      _ ->
-        let
-          r0 = cb.lowerExpr env eff
-        in
-          r0 { expr = PyCall r0.expr [] }
-    Tuple bindId env1 = freshName RefStrict mbIdent lvl r.env
-  in
-    Tuple (r.stmts <> [ PyAssign (localVar (PyUserIdent bindId)) r.expr ]) env1
-
-unwrapTyped :: TcoExpr -> TcoExpr
-unwrapTyped = case _ of
-  TcoExpr _ (Typed _ inner) -> unwrapTyped inner
-  other -> other
-
-emitPrimEffectExpr
-  :: BlockCallbacks -> CodegenEnv -> BackendEffect TcoExpr -> Lowered
-emitPrimEffectExpr cb env = case _ of
-  EffectRefNew v ->
-    let
-      r = cb.lowerExpr env v
-    in
-      r { expr = PyRuntimeCall RN.refClass [ r.expr ] }
-  EffectRefRead ref ->
-    let
-      r = cb.lowerExpr env ref
-    in
-      r { expr = PyAttr r.expr "value" }
-  EffectRefWrite ref v ->
-    let
-      rRef = cb.lowerExpr env ref
-      rVal = cb.lowerExpr rRef.env v
-    in
-      { expr: PyUnit
-      , stmts: rRef.stmts <> rVal.stmts <> [ PyAssign (PyAttr rRef.expr "value") rVal.expr ]
-      , env: rVal.env
-      }
-
 emitReturn :: BlockCallbacks -> Array PyStmt -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt
 emitReturn cb acc mode env ex =
   let
@@ -345,6 +331,7 @@ emitReturn cb acc mode env ex =
 emitFinalExpr :: Array PyStmt -> BlockMode -> PyExpr -> Array PyStmt
 emitFinalExpr acc mode expr = case mode.return of
   Return -> acc <> codegenTcoReturn mode.tcoCatch expr
+  AssignTo target -> Array.snoc acc (PyAssign (localVar target) expr)
   Discard -> Array.snoc acc (PyExprStmt expr)
   Continue -> acc <> [ PyExprStmt expr ]
   UntilBreak -> Array.snoc acc (PyIf expr [ PyBreak ] [])
@@ -356,36 +343,3 @@ matchTcoCall mode currentModule = case _ of
   TcoExpr _ (Local ident lvl) ->
     Tco.popTcoScope (TcoLocal ident lvl) mode.tcoScope
   _ -> Nothing
-
-classifyFn :: TcoExpr -> Maybe FnConv
-classifyFn = case _ of
-  TcoExpr _ (Typed _ inner) -> classifyFn inner
-  TcoExpr _ (Abs args body) ->
-    let
-      n = NonEmptyArray.length args
-    in
-      case body of
-        TcoExpr _ (EffectBind _ _ _ _) -> Just (FnEffectDirect n)
-        TcoExpr _ (EffectPure _) -> Just (FnEffectDirect n)
-        TcoExpr _ (EffectDefer _) -> Just (FnEffectDirect n)
-        TcoExpr _ (PrimEffect _) -> Just (FnEffectDirect n)
-        _ | n >= 2 -> Just (FnPureUncurried n)
-        _ -> Nothing
-  _ -> Nothing
-
-isLazyBinding :: ModuleName -> Array CodegenRef -> Tuple Ident TcoExpr -> Boolean
-isLazyBinding curMod group (Tuple id_ (TcoExpr _ expr)) = case expr of
-  Typed _ inner -> isLazyBinding curMod group (Tuple id_ inner)
-  Abs _ _ -> true
-  UncurriedAbs _ _ -> true
-  UncurriedEffectAbs _ _ -> true
-  CtorDef _ _ _ _ -> true
-  Lit (LitInt _) -> true
-  Lit (LitNumber _) -> true
-  Lit (LitString _) -> true
-  Lit (LitChar _) -> true
-  Lit (LitBoolean _) -> true
-  _ -> false
-
-ensureNonEmpty :: Array PyStmt -> Array PyStmt
-ensureNonEmpty stmts = if Array.null stmts then [ PyPass ] else stmts

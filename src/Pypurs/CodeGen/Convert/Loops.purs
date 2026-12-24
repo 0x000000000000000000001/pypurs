@@ -16,6 +16,7 @@ import Pypurs.CodeGen.Convert.Env
   , CodegenRefType(..)
   , ReturnMode(..)
   , effectLoopMode
+  , effectMode
   , freshName
   , genFresh
   , localVar
@@ -58,11 +59,13 @@ tryEmitEffectLoop cb mode env fn args = case fn of
         || (modName == "Effect" && fnName == "whileE")
     , [ condE, bodyE ] <- args ->
         let
-          rCond = cb.lowerExpr env condE
-          bodyStmts = cb.emitBlock effectLoopMode rCond.env bodyE
-          whileStmt = PyWhile (PyCall rCond.expr []) (nonEmpty bodyStmts)
+          Tuple condId env1 = genFresh "wcond" env
+          condStmts = cb.emitBlock (effectMode { return = AssignTo condId }) env1 condE
+          bodyStmts = cb.emitBlock effectLoopMode env1 bodyE
+          breakCheck = PyIf (PyUnary PyNot (localVar condId)) [ PyBreak ] []
+          whileStmt = PyWhile (PyBool true) (condStmts <> [ breakCheck ] <> bodyStmts)
         in
-          Just (emitFinal (rCond.stmts <> [ whileStmt ]) mode PyUnit)
+          Just (emitFinal [ whileStmt ] mode PyUnit)
     | modName == "Effect" && fnName == "untilE"
     , [ condE ] <- args ->
         let
@@ -90,6 +93,7 @@ lowerLoopCallback cb env = case _ of
 emitFinal :: Array PyStmt -> BlockMode -> PyExpr -> Array PyStmt
 emitFinal acc mode expr = case mode.return of
   Return -> Array.snoc acc (PyReturn (Just expr))
+  AssignTo target -> Array.snoc acc (PyAssign (localVar target) expr)
   Discard -> Array.snoc acc (PyExprStmt expr)
   Continue -> acc <> [ PyExprStmt expr ]
   UntilBreak -> Array.snoc acc (PyIf expr [ PyBreak ] [])

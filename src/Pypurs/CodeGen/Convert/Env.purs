@@ -19,6 +19,7 @@ module Pypurs.CodeGen.Convert.Env
   , defaultCodegenOptions
   , extractModuleCtors
   , pureMode
+  , assignMode
   , effectMode
   , effectLoopMode
   , pushTcoScope
@@ -39,6 +40,8 @@ module Pypurs.CodeGen.Convert.Env
   , workerIdentFor
   , registerTopWorker
   , registerLocalWorker
+  , lookupPureWorker
+  , lookupEffectWorker
   , codegenName
   , localVar
   ) where
@@ -63,14 +66,14 @@ import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyModule)
 import Pypurs.PyAst.Names (escapeIdent)
 import PureScript.Backend.Optimizer.Codegen.Tco
   ( LocalRef
-  , TcoExpr
+  , TcoExpr(..)
   , TcoScope
   , TcoScopeItem
   )
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName, Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (CtorMeta)
-import PureScript.Backend.Optimizer.Syntax (Level(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..))
 
 type CodegenOptions =
   { devMode :: Boolean
@@ -140,6 +143,7 @@ type TcoJoin =
 
 data ReturnMode
   = Return
+  | AssignTo PyIdent
   | Discard
   | Continue
   | UntilBreak
@@ -158,6 +162,7 @@ type BlockMode =
   , tco :: Boolean
   , directTco :: Boolean
   , currentLoop :: Maybe Ident
+  , loopParams :: Maybe (Array PyIdent)
   , tcoCatch :: Maybe TcoCatch
   , tcoScope :: TcoScope
   , tcoJoins :: Set LocalRef
@@ -178,7 +183,7 @@ extractModuleCtors mod =
           foldl
             ( \acc2 (Tuple ctorIdent meta) ->
                 Map.insert (Qualified (Just mod.name) ctorIdent)
-                  { size: dm.size, tag: meta.tag, arity: Array.length meta.fields }
+                  { size: Array.length ctorsArr, tag: meta.tag, arity: Array.length meta.fields }
                   acc2
             )
             acc
@@ -194,10 +199,14 @@ pureMode =
   , tco: false
   , directTco: false
   , currentLoop: Nothing
+  , loopParams: Nothing
   , tcoCatch: Nothing
   , tcoScope: List.Nil
   , tcoJoins: Set.empty
   }
+
+assignMode :: PyIdent -> BlockMode
+assignMode target = pureMode { return = AssignTo target }
 
 effectMode :: BlockMode
 effectMode = pureMode { effect = true }
@@ -216,6 +225,7 @@ noTco = _
   { tco = false
   , directTco = false
   , currentLoop = Nothing
+  , loopParams = Nothing
   , tcoCatch = Nothing
   , tcoScope = List.Nil
   , tcoJoins = Set.empty
@@ -328,6 +338,44 @@ registerTopWorker ident conv (CodegenEnv env) =
 registerLocalWorker :: CodegenRef -> PyIdent -> FnConv -> CodegenEnv -> CodegenEnv
 registerLocalWorker ref worker conv (CodegenEnv env) =
   CodegenEnv env { localConvs = Map.insert ref { worker, conv } env.localConvs }
+
+lookupPureWorker :: CodegenEnv -> TcoExpr -> Maybe { worker :: PyExpr, arity :: Int }
+lookupPureWorker (CodegenEnv e) = case _ of
+  TcoExpr _ (Typed _ inner) -> lookupPureWorker (CodegenEnv e) inner
+  TcoExpr _ (Var qual@(Qualified mbMod ident)) ->
+    case Map.lookup qual e.globalConvs of
+      Just (FnPureUncurried n) ->
+        let
+          qMod = case mbMod of
+            Just mn | mn == e.currentModule -> Nothing
+            other -> other
+        in
+          Just { worker: PyVar (Qualified qMod (asUncurriedIdent ident)), arity: n }
+      _ -> Nothing
+  TcoExpr _ (Local mbId lvl) ->
+    case Map.lookup (CodegenLocal mbId lvl) e.localConvs of
+      Just { worker, conv: FnPureUncurried n } -> Just { worker: localVar worker, arity: n }
+      _ -> Nothing
+  _ -> Nothing
+
+lookupEffectWorker :: CodegenEnv -> TcoExpr -> Maybe { worker :: PyExpr, arity :: Int }
+lookupEffectWorker (CodegenEnv e) = case _ of
+  TcoExpr _ (Typed _ inner) -> lookupEffectWorker (CodegenEnv e) inner
+  TcoExpr _ (Var qual@(Qualified mbMod ident)) ->
+    case Map.lookup qual e.globalConvs of
+      Just (FnEffectDirect n) ->
+        let
+          qMod = case mbMod of
+            Just mn | mn == e.currentModule -> Nothing
+            other -> other
+        in
+          Just { worker: PyVar (Qualified qMod (asEffectIdent ident)), arity: n }
+      _ -> Nothing
+  TcoExpr _ (Local mbId lvl) ->
+    case Map.lookup (CodegenLocal mbId lvl) e.localConvs of
+      Just { worker, conv: FnEffectDirect n } -> Just { worker: localVar worker, arity: n }
+      _ -> Nothing
+  _ -> Nothing
 
 codegenName :: CodegenName -> PyExpr
 codegenName (Tuple ident refType) = case refType of

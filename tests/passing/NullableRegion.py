@@ -1,9 +1,9 @@
 def _inspect_chain(chain):
-    while type(chain).__name__ == "_Ctor_Cell":
-        if not (isinstance(chain._0, int) and not isinstance(chain._0, bool)):
+    while isinstance(chain, tuple) and len(chain) == 3 and chain[0] == 1:
+        if not (isinstance(chain[1], int) and not isinstance(chain[1], bool)):
             return False
-        chain = chain._1
-    return type(chain).__name__ == "_Ctor_Stop"
+        chain = chain[2]
+    return isinstance(chain, tuple) and len(chain) == 1 and chain[0] == 0
 
 def opaque(value):
     return value
@@ -12,10 +12,10 @@ def inspectChain(chain):
     return _inspect_chain(chain)
 
 def inspectWrapped(wrapped):
-    if type(wrapped).__name__ == "_Ctor_Missing":
+    if isinstance(wrapped, tuple) and len(wrapped) == 1 and wrapped[0] == 0:
         return True
-    if type(wrapped).__name__ == "_Ctor_Present":
-        return _inspect_chain(wrapped._0)
+    if isinstance(wrapped, tuple) and len(wrapped) == 2 and wrapped[0] == 1:
+        return _inspect_chain(wrapped[1])
     return False
 
 def observe(f, chain):

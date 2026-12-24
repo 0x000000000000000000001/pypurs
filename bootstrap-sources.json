@@ -199,7 +199,7 @@
     },
     "prelude": {
       "url": "https://github.com/0x000000000000000000001/pypurs-prelude.git",
-      "rev": "131347b8e3b14a7fed16482cabe9e9168b038cd1"
+      "rev": "f8b2d986df6859464c30812c602901d6f730cbd3"
     },
     "quickcheck": {
       "url": "https://github.com/0x000000000000000000001/pypurs-quickcheck.git",
@@ -235,7 +235,7 @@
     },
     "strings": {
       "url": "https://github.com/0x000000000000000000001/pypurs-strings.git",
-      "rev": "2573915c0b63f06d84eb5b0145e577e2a156f283"
+      "rev": "315770966000b42b232cf0622491e5f1e13fcfab"
     },
     "strings-extra": {
       "url": "https://github.com/0x000000000000000000001/pypurs-strings-extra.git",

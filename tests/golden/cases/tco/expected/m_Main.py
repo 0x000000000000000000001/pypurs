@@ -10,13 +10,8 @@ lteInt = (lambda _a0: (lambda _a1: (_ffi).lteInt(_a0, _a1)))
 subInt_u = (_ffi).subInt
 subInt = (lambda _a0: (lambda _a1: (_ffi).subInt(_a0, _a1)))
 def sumTo_u(n, acc):
-    _tco_a__tco_sumTo_0 = n
-    _tco_a__tco_sumTo_1 = acc
     while True:
-        n = _tco_a__tco_sumTo_0
-        acc = _tco_a__tco_sumTo_1
         if lteInt_u(n, 0):
             return acc
-        (_tco_a__tco_sumTo_0, _tco_a__tco_sumTo_1) = (subInt_u(n, 1), addInt_u(acc, n))
-        continue
+        (n, acc) = (subInt_u(n, 1), addInt_u(acc, n))
 sumTo = (lambda _c0: (lambda _c1: sumTo_u(_c0, _c1)))
