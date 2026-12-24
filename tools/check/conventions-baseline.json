@@ -1,0 +1,8 @@
+{
+  "reviewed": "2026-12-24",
+  "note": "Accepted maintainability debt. Ratchet down: remove an entry when the file no longer violates the limit.",
+  "modules": {},
+  "functions": {},
+  "headers": [],
+  "rawSentinel": {}
+}

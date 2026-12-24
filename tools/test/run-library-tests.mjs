@@ -1,0 +1,189 @@
+#!/usr/bin/env node
+/**
+ * Compile and run `pypurs-*` library test suites (`test/ffi.py` + `Test.Main`
+ * in modular and `--bundle-only` modes across Python 3.12+ runtimes).
+ *
+ * Usage:
+ *   node tools/test/run-library-tests.mjs --all
+ *   node tools/test/run-library-tests.mjs --tier 1
+ *   node tools/test/run-library-tests.mjs prelude effect arrays
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  LIB_ROOT,
+  PYPURS_BIN,
+  ROOT,
+  buildWorkspaceExtraPackagesYaml,
+  detectPythons,
+} from './spago-helper.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MANIFEST = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'tools/libs/libraries-manifest.json'), 'utf8'),
+);
+
+function parseArgs(argv) {
+  const opts = { all: false, tier: null, pkgs: [], dev: false, jsHost: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--all') opts.all = true;
+    else if (a === '--dev') opts.dev = true;
+    else if (a === '--js') opts.jsHost = true;
+    else if (a === '--tier' && i + 1 < argv.length) opts.tier = Number(argv[++i]);
+    else if (!a.startsWith('-')) opts.pkgs.push(a);
+    else throw new Error(`Unknown option: ${a}`);
+  }
+  return opts;
+}
+
+function readPackageDeps(pkgDir) {
+  // Prefer spago.yaml if present, else parse purs.json or spago.dhall
+  const yamlPath = path.join(pkgDir, 'spago.yaml');
+  if (fs.existsSync(yamlPath)) {
+    const text = fs.readFileSync(yamlPath, 'utf8');
+    const pkgIdx = text.indexOf('workspace:');
+    return {
+      kind: 'yaml',
+      pkgSection: pkgIdx >= 0 ? text.slice(0, pkgIdx).trimEnd() : text.trimEnd(),
+    };
+  }
+  const pursJsonPath = path.join(pkgDir, 'purs.json');
+  if (fs.existsSync(pursJsonPath)) {
+    const pj = JSON.parse(fs.readFileSync(pursJsonPath, 'utf8'));
+    const deps = Object.keys(pj.dependencies || {});
+    return { kind: 'generated', name: pj.name, deps };
+  }
+  return {
+    kind: 'generated',
+    name: path.basename(pkgDir).replace(/^pypurs-/, ''),
+    deps: ['prelude'],
+  };
+}
+
+function extractTestDepsFromDhall(pkgDir) {
+  const testDhall = path.join(pkgDir, 'test.dhall');
+  if (!fs.existsSync(testDhall)) return [];
+  const text = fs.readFileSync(testDhall, 'utf8');
+  const matches = [...text.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+  return [...new Set(matches.filter((m) => !m.includes('/') && !m.includes('*')))];
+}
+
+function testPackage(pkg, pythons, opts) {
+  const dir = path.join(LIB_ROOT, `pypurs-${pkg.name}`);
+  if (!fs.existsSync(dir)) {
+    throw new Error(`Missing library checkout: ${dir}`);
+  }
+
+  // 1. Run direct Python FFI unit tests if test/ffi.py exists
+  const ffiTest = path.join(dir, 'test', 'ffi.py');
+  if (fs.existsSync(ffiTest)) {
+    execFileSync('pytest', ['-q', ffiTest], { cwd: dir, stdio: 'inherit' });
+  }
+
+  // 2. Build an isolated test workspace referencing all local pypurs-* packages
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `pypurs-lib-${pkg.name}-`));
+  try {
+    const info = readPackageDeps(dir);
+    let pkgSection;
+    if (info.kind === 'yaml') {
+      pkgSection = info.pkgSection;
+    } else {
+      const testDeps = extractTestDepsFromDhall(dir);
+      const depLines = info.deps.map((d) => `    - ${d}`).join('\n');
+      const testDepLines = testDeps.map((d) => `    - ${d}`).join('\n');
+      pkgSection = `package:\n  name: ${info.name}\n  dependencies:\n${depLines || '    []'}\n  test:\n    main: ${pkg.main}\n    dependencies:\n${testDepLines || '    []'}`;
+    }
+
+    fs.symlinkSync(path.join(dir, 'src'), path.join(tmp, 'src'));
+    if (fs.existsSync(path.join(dir, 'test'))) {
+      fs.symlinkSync(path.join(dir, 'test'), path.join(tmp, 'test'));
+    }
+
+    const extraYaml = buildWorkspaceExtraPackagesYaml();
+    const spagoYaml = `${pkgSection}\n\nworkspace:\n  packageSet:\n    registry: ${MANIFEST.packageSet}\n  extraPackages:\n${extraYaml}\n`;
+    fs.writeFileSync(path.join(tmp, 'spago.yaml'), spagoYaml, 'utf8');
+
+    // Fetch dependencies via spago into temp workspace
+    execFileSync('npx', ['spago', 'fetch'], {
+      cwd: tmp,
+      stdio: 'pipe',
+      env: { ...process.env, PATH: `${path.join(ROOT, 'node_modules/.bin')}:${process.env.PATH}` },
+    });
+
+    const args = ['--spago-test', '--main', pkg.main, '--bundle'];
+    if (opts.dev) args.push('--dev');
+    const env = { ...process.env };
+    if (opts.jsHost) env.PYPURS_JS = '1';
+
+    execFileSync(PYPURS_BIN, args, { cwd: tmp, env, stdio: 'pipe' });
+
+    const modEntry = path.join(tmp, 'output', pkg.main, 'main.py');
+    const bundleEntry = path.join(tmp, 'output', pkg.main, 'main.bundle.py');
+
+    for (const py of pythons) {
+      const outMod = execFileSync(py.bin, [modEntry], {
+        cwd: tmp,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      const outBundle = execFileSync(py.bin, [bundleEntry], {
+        cwd: tmp,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      if (pkg.expectOutput) {
+        if (!outMod.includes(pkg.expectOutput)) {
+          throw new Error(`${pkg.name} modular (${py.bin}) missing marker '${pkg.expectOutput}'`);
+        }
+        if (!outBundle.includes(pkg.expectOutput)) {
+          throw new Error(`${pkg.name} bundle (${py.bin}) missing marker '${pkg.expectOutput}'`);
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const pythons = detectPythons();
+let targets = MANIFEST.packages;
+if (!opts.all) {
+  if (opts.tier !== null) targets = targets.filter((p) => p.tier === opts.tier);
+  else if (opts.pkgs.length > 0) {
+    const wanted = new Set(opts.pkgs);
+    targets = targets.filter((p) => wanted.has(p.name));
+  } else {
+    console.error('Specify --all, --tier N, or package names.');
+    process.exit(1);
+  }
+}
+
+console.log(
+  `Testing ${targets.length} pypurs-* libraries on ${pythons.map((p) => `${p.bin} (${p.version})`).join(', ')}...`,
+);
+let passed = 0;
+const failed = [];
+for (const pkg of targets) {
+  const t0 = Date.now();
+  try {
+    testPackage(pkg, pythons, opts);
+    passed++;
+    console.log(`  PASS  pypurs-${pkg.name} (${Date.now() - t0} ms)`);
+  } catch (err) {
+    failed.push({ name: pkg.name, error: err.stderr?.toString() || err.message });
+    console.error(`  FAIL  pypurs-${pkg.name}: ${err.message}`);
+  }
+}
+
+console.log(`\nLibrary summary: ${passed}/${targets.length} passed, ${failed.length} failed.`);
+if (failed.length > 0) {
+  for (const f of failed) {
+    console.error(`\n--- pypurs-${f.name} ---\n${f.error}`);
+  }
+  process.exit(1);
+}

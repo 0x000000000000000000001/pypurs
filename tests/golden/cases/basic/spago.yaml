@@ -1,0 +1,6 @@
+package:
+  name: golden-basic
+  dependencies: []
+workspace:
+  packageSet:
+    registry: 77.10.1

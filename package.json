@@ -1,0 +1,85 @@
+{
+  "name": "@keywinf/pypurs",
+  "version": "0.1.0",
+  "description": "Autonomous super-optimized PureScript-to-Python 3.12+ compiler backend",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0x000000000000000000001/pypurs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/0x000000000000000000001/pypurs/issues"
+  },
+  "homepage": "https://github.com/0x000000000000000000001/pypurs#readme",
+  "keywords": [
+    "purescript",
+    "python",
+    "compiler",
+    "backend",
+    "asyncio",
+    "typed-python",
+    "ai",
+    "ml"
+  ],
+  "bin": {
+    "pypurs": "bin/pypurs.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/pypurs.js",
+    "install.sh",
+    "docs/",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "build": "spago build -p pypurs && node tools/build/bundle.mjs",
+    "build:native": "bash tools/build/build-native.sh",
+    "clean": "node tools/build/clean.mjs",
+    "format": "purs-tidy format-in-place 'src/**/*.purs' && prettier --no-error-on-unmatched-pattern --write 'src/**/*.js' 'tests/**/*.mjs' 'examples/**/*.mjs' 'tools/**/*.mjs' '*.json' 'spago.yaml'",
+    "format:check": "purs-tidy check 'src/**/*.purs' && prettier --no-error-on-unmatched-pattern --check 'src/**/*.js' 'tests/**/*.mjs' 'examples/**/*.mjs' 'tools/**/*.mjs' '*.json' 'spago.yaml'",
+    "format:packages": "node tools/libs/format-packages.mjs --write",
+    "format:packages:check": "node tools/libs/format-packages.mjs",
+    "libs:init": "node tools/libs/init-pypurs-libs.mjs",
+    "libs:verify": "node tools/libs/verify-remotes.mjs",
+    "libs:update-revs": "node tools/libs/update-bootstrap-revs.mjs",
+    "check:toolchain": "node tools/check/check-toolchain.mjs",
+    "check:conventions": "node tools/check/check-conventions.mjs",
+    "check:docs": "node tools/check/check-docs.mjs --strict",
+    "check:shell": "bash tools/check/check-shell.sh",
+    "check:commit": "node tools/check/check-commit-msg.mjs",
+    "check:identity": "node tools/check/check-output-identity.mjs",
+    "check:python": "node tools/check/check-python-quality.mjs",
+    "check": "npm run check:toolchain && npm run format:check && npm run check:conventions && npm run check:docs && npm run check:shell && npm run build && npm run test:golden && npm run test:codegen",
+    "test:golden": "node tests/golden/run.mjs",
+    "golden:update": "node tests/golden/run.mjs --update",
+    "test:codegen": "node --test --test-concurrency=1 'tests/codegen/**/*.mjs'",
+    "test:smoke": "node tools/test/release-smoke.mjs",
+    "test:passing": "node tools/test/run-passing.mjs",
+    "test:libraries": "node tools/test/run-library-tests.mjs",
+    "test:bench-guard": "node tools/test/ci-benchmark-guard.mjs",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "c8": "^10.1.3",
+    "esbuild": "^0.28.1",
+    "fast-check": "^3.23.2",
+    "prettier": "3.9.4",
+    "purescript": "0.15.16",
+    "purs-tidy": "0.11.1",
+    "spago": "1.0.4"
+  }
+}

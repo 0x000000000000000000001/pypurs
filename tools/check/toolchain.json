@@ -1,0 +1,14 @@
+{
+  "pbo": {
+    "package": "backend-optimizer",
+    "repository": "0x000000000000000000001/purescript-backend-optimizer",
+    "path": "../../purescript-backend-optimizer-pypurs",
+    "revision": "a9956e7987bdddc73ec11586b6e8ceca64e4f273"
+  },
+  "mu": {
+    "package": "mu",
+    "repository": "0x000000000000000000001/mu",
+    "path": "../../mu-pypurs",
+    "revision": "478463ad9b3d5702130b385620ed957a28073a28"
+  }
+}

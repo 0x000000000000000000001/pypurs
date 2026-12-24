@@ -1,0 +1,6 @@
+package:
+  name: golden-tco
+  dependencies: []
+workspace:
+  packageSet:
+    registry: 77.10.1

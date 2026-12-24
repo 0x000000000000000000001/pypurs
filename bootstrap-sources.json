@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "compiler": {
+    "pbo": {
+      "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
+      "rev": "a9956e7987bdddc73ec11586b6e8ceca64e4f273"
+    },
+    "mu": {
+      "url": "https://github.com/0x000000000000000000001/mu.git",
+      "rev": "478463ad9b3d5702130b385620ed957a28073a28"
+    }
+  },
+  "nativeHost": {
+    "purust": {
+      "version": "1.1.0",
+      "url": "https://github.com/0x000000000000000000001/purust.git",
+      "rev": "086b0d44e201e67e6f4e0f5d76b1c0a8e98b02ac"
+    },
+    "gopurs": {
+      "version": "1.8.0",
+      "url": "https://github.com/0x000000000000000000001/gopurs.git",
+      "rev": "112fbf3a405a28009fb1f000fa5702dcd93ee991"
+    }
+  },
+  "benchmark": {
+    "polypurs": {
+      "url": "https://github.com/0x000000000000000000001/polypurs.git",
+      "rev": "9a9092a34f1e88460e2b8a17c12a769051fa9450"
+    }
+  },
+  "libraries": {}
+}

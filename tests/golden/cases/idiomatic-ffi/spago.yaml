@@ -1,0 +1,6 @@
+package:
+  name: golden-idiomatic-ffi
+  dependencies: []
+workspace:
+  packageSet:
+    registry: 77.10.1

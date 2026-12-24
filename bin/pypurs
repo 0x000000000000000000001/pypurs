@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+set -eu
+
+DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+if [ "${PYPURS_JS:-0}" != "1" ] && [ -x "$DIR/pypurs-native" ]; then
+  exec "$DIR/pypurs-native" "$@"
+fi
+if [ -f "$DIR/pypurs.js" ]; then
+  exec node "$DIR/pypurs.js" "$@"
+fi
+echo "[pypurs] error: neither bin/pypurs-native nor bin/pypurs.js is built. Run 'npm run build' or 'npm run build:native'." >&2
+exit 1
