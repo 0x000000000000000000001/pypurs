@@ -198,7 +198,7 @@ const rules = [
           'pin version',
         ],
         [new RegExp(`(PYPURS_VERSION=)${VER_RE}`, 'g'), `$1${ver}`, 'PYPURS_VERSION'],
-        [new RegExp(`(@keywinf/pypurs@)${VER_RE}`, 'g'), `$1${ver}`, 'npm @keywinf/pypurs@ver'],
+        [new RegExp(`(pypurs@)${VER_RE}`, 'g'), `$1${ver}`, 'npm pypurs@ver'],
         [
           new RegExp(`(github:0x000000000000000000001/pypurs/v)${VER_RE}`, 'g'),
           `$1${ver}`,

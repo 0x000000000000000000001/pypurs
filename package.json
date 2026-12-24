@@ -1,5 +1,5 @@
 {
-  "name": "@keywinf/pypurs",
+  "name": "pypurs",
   "version": "1.0.0",
   "description": "Autonomous super-optimized PureScript-to-Python 3.12+ compiler backend",
   "license": "MIT",

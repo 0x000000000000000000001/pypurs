@@ -328,7 +328,7 @@
 ### 6.3 Installation multi-canaux
 - [x] `install.sh` (POSIX `sh`, `shellcheck` vert, détection `linux-amd64`/`linux-arm64`/`darwin-arm64`, SHA-256, `PYPURS_VERSION`, `PYPURS_INSTALL_DIR`, `--from-file` testé bout-en-bout).
 - [x] `flake.nix`, `shell.nix` (build reproductible + dev shell Python 3.12/3.13, `ruff`, `uv`, `spago`, `node`, `purs-tidy`, `shellcheck`).
-- [ ] Configurer le package npm (`@keywinf/pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com (action mainteneur lors de la publication).
+- [ ] Configurer le package npm (`pypurs`) avec **OIDC Trusted Publishing** sur npmjs.com (action mainteneur lors de la publication).
 
 ---
 

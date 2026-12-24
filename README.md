@@ -96,7 +96,7 @@ Pin a specific version (`1.0.0`; `install.sh` verifies SHA-256 automatically):
 curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | PYPURS_VERSION=1.0.0 sh
 
 # Optional npm package (JS host on Node.js 20+, for Spago/npm workspaces)
-npm install --save-dev --save-exact --ignore-scripts @keywinf/pypurs@1.0.0
+npm install --save-dev --save-exact --ignore-scripts pypurs@1.0.0
 
 # Nix flake (see docs/nix.md)
 nix run github:0x000000000000000000001/pypurs/v1.0.0 -- --version
@@ -121,7 +121,7 @@ git clone https://github.com/0x000000000000000000001/pypurs.git && cd pypurs && 
 <!-- pypurs:source-version:start -->
 For installation, start with the [latest published release](https://github.com/0x000000000000000000001/pypurs/releases/latest)
 and the guides at its tag. This guide targets the version in this checkout:
-`@keywinf/pypurs@1.0.0`.
+`pypurs@1.0.0`.
 <!-- pypurs:source-version:end -->
 
 </details>
@@ -156,7 +156,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 
 ![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=bf44a477)
 
-<sub>Source table: [`b8x` JS vs Go vs PHP vs Python vs Rust](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-python-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [10 projects cold (JS host vs Rust native)](https://github.com/0x000000000000000000001/polypurs#-to-python)</sub>
+<sub>Source table: [`b8x` JS vs Go vs PHP vs Rust vs Python vs Multi-tier (`octopurs`)](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-vs-python-vs-multi-tier-octopurs-end-to-end-compilation-2711-modules-testmain)<br>Related table: [10 projects cold (JS host vs Rust native)](https://github.com/0x000000000000000000001/polypurs#-to-python)</sub>
 
 ## Using PureScript libraries (`pypurs-*`)
 

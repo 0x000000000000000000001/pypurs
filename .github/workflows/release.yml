@@ -95,8 +95,8 @@ jobs:
         if: matrix.target == 'linux-amd64'
         run: python3 -m pip install --upgrade ruff
 
-      - name: Fetch pinned core pypurs-* libraries
-        run: node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+      - name: Fetch pinned pypurs-* libraries
+        run: node tools/libs/fetch-pypurs-libs.mjs --dest ..
 
       - name: Checkout pinned purust compiler and Rust support libraries
         run: |

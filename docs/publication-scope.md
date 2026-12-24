@@ -3,10 +3,10 @@
 <!-- pypurs:identity:start -->
 | Item | Source of truth |
 | --- | --- |
-| Package | `@keywinf/pypurs` |
+| Package | `pypurs` |
 | Documentation target | `1.0.0`, the version in this checkout |
 | Published release | [Latest GitHub release](https://github.com/0x000000000000000000001/pypurs/releases/latest) |
-| npm registry | [Current npm versions](https://www.npmjs.com/package/@keywinf/pypurs?activeTab=versions) |
+| npm registry | [Current npm versions](https://www.npmjs.com/package/pypurs?activeTab=versions) |
 | Source version | [`package.json`](../package.json) |
 | Versioning | [Semantic Versioning 2.0.0](https://semver.org/) |
 | Version tag | `v1.0.0` (annotated tag, SHA-256 checksums, GitHub build provenance) |

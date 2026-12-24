@@ -43,8 +43,8 @@ jobs:
           ref: 478463ad9b3d5702130b385620ed957a28073a28
           path: mu-pypurs
 
-      - name: Fetch pinned core pypurs-* libraries
-        run: node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+      - name: Fetch pinned pypurs-* libraries
+        run: node tools/libs/fetch-pypurs-libs.mjs --dest ..
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -181,8 +181,8 @@ jobs:
           npm ci
           npm run build
 
-      - name: Fetch pinned core pypurs-* libraries
-        run: node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+      - name: Fetch pinned pypurs-* libraries
+        run: node tools/libs/fetch-pypurs-libs.mjs --dest ..
 
       - name: Checkout pinned purust compiler and Rust support libraries
         run: |
@@ -277,12 +277,12 @@ jobs:
             ~/.cache/spago
           key: spago-passing-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/bootstrap-sources.json') }}
 
-      - name: Verify checksum, install deps, and fetch core pypurs-* libraries
+      - name: Verify checksum, install deps, and fetch pypurs-* libraries
         run: |
           (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
           chmod +x bin/pypurs-native
           npm ci --ignore-scripts
-          node tools/libs/fetch-pypurs-libs.mjs --only core --dest ..
+          node tools/libs/fetch-pypurs-libs.mjs --dest ..
 
       - name: Run passing fixtures shard ${{ matrix.shard }}/4 (Release modular + bundle, Python ${{ matrix.python }})
         run: node tools/test/run-passing.mjs --bin bin/pypurs-native --mode both -j 2 --shard ${{ matrix.shard }}/4
@@ -337,6 +337,7 @@ jobs:
         run: |
           (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
           chmod +x bin/pypurs-native
+          python3 -m pip install --upgrade pytest
           npm ci --ignore-scripts
           node tools/libs/fetch-pypurs-libs.mjs --dest ..
 
