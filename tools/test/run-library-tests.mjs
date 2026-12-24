@@ -49,10 +49,22 @@ function readPackageDeps(pkgDir, pkgName) {
   const yamlPath = path.join(pkgDir, 'spago.yaml');
   if (fs.existsSync(yamlPath)) {
     const text = fs.readFileSync(yamlPath, 'utf8');
-    const pkgIdx = text.indexOf('workspace:');
+    const lines = text.split('\n');
+    const out = [];
+    let skippingWorkspace = false;
+    for (const line of lines) {
+      if (/^workspace:/.test(line)) {
+        skippingWorkspace = true;
+        continue;
+      }
+      if (skippingWorkspace && /^[a-zA-Z0-9_-]+:/.test(line)) {
+        skippingWorkspace = false;
+      }
+      if (!skippingWorkspace) out.push(line);
+    }
     return {
       kind: 'yaml',
-      pkgSection: pkgIdx >= 0 ? text.slice(0, pkgIdx).trimEnd() : text.trimEnd(),
+      pkgSection: out.join('\n').trim(),
     };
   }
   const pursJsonPath = path.join(pkgDir, 'purs.json');
@@ -127,7 +139,7 @@ function testPackage(pkg, pythons, opts) {
 
     fs.symlinkSync(path.join(dir, 'src'), path.join(tmp, 'src'));
     if (fs.existsSync(path.join(dir, 'test'))) {
-      fs.symlinkSync(path.join(dir, 'test'), path.join(tmp, 'test'));
+      fs.cpSync(path.join(dir, 'test'), path.join(tmp, 'test'), { recursive: true });
     }
 
     const extraYaml = buildWorkspaceExtraPackagesYaml({}, [pkg.name]);

@@ -5,8 +5,10 @@ module Pypurs.CodeGen.Convert.Tco
   , isTcoJoin
   , toTcoJoin
   , hasInnerTcoJoin
+  , mkTcoLoopMode
   , codegenTcoMutualLoop
   , codegenTcoJump
+  , codegenTcoReturn
   ) where
 
 import Prelude
@@ -15,7 +17,7 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty (NonEmptyArray)
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (any)
+import Data.Foldable (any, foldl)
 import Data.Maybe (Maybe(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), uncurry)
@@ -24,13 +26,16 @@ import Pypurs.CodeGen.Convert.Env
   , CodegenEnv
   , CodegenRefType(..)
   , TcoBinding
+  , TcoCatch
   , TcoJoin
   , asUncurriedIdent
   , freshNames
   , localVar
+  , pushTcoScope
   )
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyIdent(..), PyStmt(..))
 import Pypurs.PyAst.Names (escapeIdent)
+import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.Codegen.Tco
   ( TcoAnalysis(..)
   , TcoExpr(..)
@@ -77,6 +82,23 @@ hasInnerTcoJoin targetRefs = go
         _ -> false
     in
       joinsHere || any go expr
+
+-- | Build loop `BlockMode`, attaching a `TcoCatch` trampoline only when inner TCO joins exist.
+mkTcoLoopMode
+  :: Ident -> NonEmptyArray TcoRef -> NonEmptyArray TcoBinding -> BlockMode -> BlockMode
+mkTcoLoopMode tcoIdent tcoRefs tco baseMode =
+  let
+    isDirect = not (any (hasInnerTcoJoin tcoRefs <<< _.body) tco)
+    maxArgs = foldl (\m b -> max m (NonEmptyArray.length b.arguments)) 0 tco
+    tcoCatch =
+      if isDirect then Nothing
+      else Just { ident: tcoIdent, isMulti: NonEmptyArray.length tco > 1, maxArgs }
+  in
+    (pushTcoScope (Tuple tcoIdent tcoRefs) baseMode)
+      { directTco = isDirect
+      , currentLoop = Just tcoIdent
+      , tcoCatch = tcoCatch
+      }
 
 -- | Emit single or mutual TCO loop functions + curried entrypoints.
 codegenTcoMutualLoop
@@ -178,27 +200,75 @@ codegenMultiTco emitBlock _isTopLevel mode env tcoIdent arr =
         in
           [ workerDef, mkCurriedDef fnIdent workerId arity ]
 
--- | Emit tail-call jump statements (assign next loop state and `continue`).
-codegenTcoJump :: TcoPop -> Array PyExpr -> Array PyStmt
-codegenTcoJump pop args =
-  let
-    isMulti = NonEmptyArray.length pop.group > 1
-    assignTargets = Array.mapWithIndex (\i _ -> tcoArgIdent pop.ident i) args
-    -- Evaluate all next args into a simultaneous tuple assignment when > 1 arg
-    -- so `a, b = b, a + b` never clobbers an earlier argument before reading it.
-    argStmts =
-      if Array.length args == 0 then []
-      else if Array.length args == 1 then
-        case Array.head assignTargets, Array.head args of
-          Just t, Just e -> [ PyAssign (localVar t) e ]
-          _, _ -> []
-      else
-        [ PyAssign (PyTuple (map localVar assignTargets)) (PyTuple args) ]
-    tagStmts =
-      if isMulti then [ PyAssign (localVar (tcoTagIdent pop.ident)) (PyInt pop.index) ]
-      else []
-  in
-    tagStmts <> argStmts <> [ PyContinue ]
+-- | Emit tail-call jump statements (direct `continue` for innermost loop,
+-- | or `TcoJump` sentinel return when jumping out of a nested `def` join).
+codegenTcoJump :: Maybe Ident -> TcoPop -> Array PyExpr -> Array PyStmt
+codegenTcoJump currentLoop pop args =
+  if currentLoop /= Just pop.ident then
+    [ PyReturn
+        ( Just
+            ( PyRuntimeCall RN.tcoJumpClass
+                [ PyStr (escapeIdent pop.ident), PyInt pop.index, PyTuple args ]
+            )
+        )
+    ]
+  else
+    let
+      isMulti = NonEmptyArray.length pop.group > 1
+      assignTargets = Array.mapWithIndex (\i _ -> tcoArgIdent pop.ident i) args
+      argStmts =
+        if Array.length args == 0 then []
+        else if Array.length args == 1 then
+          case Array.head assignTargets, Array.head args of
+            Just t, Just e -> [ PyAssign (localVar t) e ]
+            _, _ -> []
+        else
+          [ PyAssign (PyTuple (map localVar assignTargets)) (PyTuple args) ]
+      tagStmts =
+        if isMulti then [ PyAssign (localVar (tcoTagIdent pop.ident)) (PyInt pop.index) ]
+        else []
+    in
+      tagStmts <> argStmts <> [ PyContinue ]
+
+-- | Emit a return inside a TCO loop, catching `TcoJump` sentinels targeting this loop.
+codegenTcoReturn :: Maybe TcoCatch -> PyExpr -> Array PyStmt
+codegenTcoReturn mbCatch expr = case mbCatch of
+  Nothing -> [ PyReturn (Just expr) ]
+  Just c ->
+    let
+      rVar = PyGenIdent "_tco_r"
+      rExpr = localVar rVar
+      argsExpr = PyAttr rExpr "_2"
+      tagStmts =
+        if c.isMulti then [ PyAssign (localVar (tcoTagIdent c.ident)) (PyAttr rExpr "_1") ]
+        else []
+      argStmts =
+        if c.maxArgs <= 0 then []
+        else if c.isMulti then
+          map (assignIfInRange c.ident argsExpr) (Array.range 0 (c.maxArgs - 1))
+        else if c.maxArgs == 1 then
+          [ PyAssign (localVar (tcoArgIdent c.ident 0)) (PyIndex argsExpr (PyInt 0)) ]
+        else
+          [ PyAssign
+              (PyTuple (map (localVar <<< tcoArgIdent c.ident) (Array.range 0 (c.maxArgs - 1))))
+              argsExpr
+          ]
+      matchTarget = PyBinary PyEq (PyAttr rExpr "_0") (PyStr (escapeIdent c.ident))
+      onJump =
+        [ PyIf matchTarget (tagStmts <> argStmts <> [ PyContinue ]) [ PyReturn (Just rExpr) ] ]
+    in
+      [ PyAssign rExpr expr
+      , PyIf (PyRuntimeCall RN.isTcoJumpHelper [ rExpr ]) onJump []
+      , PyReturn (Just rExpr)
+      ]
+  where
+  assignIfInRange ident argsExpr i =
+    let
+      lenCall = PyCall (localVar (PyGenIdent "len")) [ argsExpr ]
+    in
+      PyIf (PyBinary PyLt (PyInt i) lenCall)
+        [ PyAssign (localVar (tcoArgIdent ident i)) (PyIndex argsExpr (PyInt i)) ]
+        []
 
 tcoArgIdent :: Ident -> Int -> PyIdent
 tcoArgIdent base ix = PyGenIdent ("_tco_a_" <> escapeIdent base <> "_" <> show ix)

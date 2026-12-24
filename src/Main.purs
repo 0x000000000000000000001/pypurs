@@ -1,14 +1,22 @@
 -- | Main CLI driver for pypurs: embedded mu frontend (or --from-corefn),
--- | PBO optimization, and typed Python 3.12+ modular/bundle code generation.
+-- | PBO optimization, modular cache v2, and typed Python 3.12+ code generation.
 module Main (main, mainWithToolchain) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
+import Data.Foldable (foldl)
+import Data.List (List)
+import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Newtype (unwrap)
+import Data.Set (Set)
+import Data.Set as Set
 import Data.String as String
+import Data.Traversable (traverse)
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff, runAff_, throwError)
 import Effect.Class (liftEffect)
@@ -20,15 +28,24 @@ import Main.Options (Options)
 import Main.Options as Options
 import Main.Selection as Selection
 import Main.Watch as Watch
+import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CoreFnInputs (LoadedInputs, loadCoreFnInputs)
 import Pypurs.Build.FfiDiagnostics as FfiDiag
 import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.Parallel as Parallel
 import Pypurs.Build.Profile as Profile
+import Pypurs.Build.StubCache as StubCache
 import Pypurs.Foreign.PyFiles (resolveForeignPy)
-import Pypurs.Frontend.Compile (runMuFrontend)
+import Pypurs.Frontend.Compile
+  ( FrontendConfig
+  , LazyFrontendResult
+  , runMuFrontend
+  , runMuFrontendLazy
+  )
 import Pypurs.Frontend.MuHost as Host
 import Pypurs.Frontend.MuHost.Dag as MuDag
+import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..))
+import PureScript.Backend.Optimizer.CoreFn.Sort (sortModules)
 import PureScript.Backend.Optimizer.Directives (parseDirectiveFile)
 import PureScript.Backend.Optimizer.Directives.Defaults (defaultDirectives)
 import PureScript.Backend.Optimizer.Semantics (InlineDirectiveMap)
@@ -108,6 +125,7 @@ compile profile options = do
     selectedModules = Selection.selectModules targetMains loaded.modules
     selectedArr = Array.fromFoldable selectedModules
     directives = loadDefaultDirectives
+    directivesHash = Bin.sha256Utf8 defaultDirectives
   ffiWarnings <- liftEffect $ FfiDiag.checkForeignModules foreignMap selectedArr
   projCensor <- liftEffect $ FfiDiag.readProjectCensorCodes "."
   FfiDiag.reportWarnings
@@ -121,8 +139,13 @@ compile profile options = do
     , options
     , jobs
     , directives
+    , directivesHash
     , foreignMap
+    , digests: loaded.digests
+    , cacheable: loaded.cacheable
     , targetMains
+    , prepareFresh: loaded.prepareFresh
+    , materializeAll: loaded.materializeAll
     , modules: selectedModules
     }
 
@@ -159,6 +182,7 @@ loadMuInputs :: Options -> Aff LoadedInputs
 loadMuInputs options = do
   let
     detailed = options.verbose || options.profileBuild
+    lazyEligible = not options.noCache && not options.emitTcorefn
     frontendCfg =
       { workspaceDir: "."
       , spagoMode: options.spagoMode || Array.null options.sources
@@ -176,12 +200,95 @@ loadMuInputs options = do
       , quiet: options.quiet
       , verbose: detailed
       }
-  Metrics.measureDetailed options.quiet detailed "mu frontend" \_ -> do
-    res <- runMuFrontend frontendCfg
-    pure
-      { modules: res.modules
-      , digests: Map.empty
-      , cacheable: true
-      , prepareFresh: pure
-      , materializeAll: pure
-      }
+  Metrics.measureDetailed options.quiet detailed "mu frontend" \_ ->
+    if not lazyEligible then do
+      res <- runMuFrontend frontendCfg
+      let digests = Map.fromFoldable (map (\e -> Tuple e.name e.digest) res.moduleEntries)
+      pure
+        { modules: res.modules
+        , digests
+        , cacheable: true
+        , prepareFresh: pure
+        , materializeAll: pure
+        }
+    else loadMuInputsLazy options frontendCfg
+
+loadMuInputsLazy :: Options -> FrontendConfig -> Aff LoadedInputs
+loadMuInputsLazy options cfg = do
+  lazy <- runMuFrontendLazy cfg
+  let
+    stubsPath = options.outputDir <> "/.mu-cache/pypurs-stubs-v1.bin"
+    entryByName = Map.fromFoldable (map (\e -> Tuple e.name e) lazy.moduleEntries)
+  diskStubs <- liftEffect $ StubCache.loadStubs stubsPath
+  let
+    needEager = Array.filter
+      ( \k -> not (Map.member k lazy.compiledMap) &&
+          case Map.lookup k entryByName, Map.lookup k diskStubs of
+            Just e, Just s | s.digest == e.digest -> false
+            _, _ -> true
+      )
+      lazy.orderedKeys
+  eagerMat <- lazy.materializeKeys needEager
+  let
+    realMap = Map.union lazy.compiledMap eagerMat
+    updatedStubs = foldl
+      ( \acc (Tuple k mod) -> case Map.lookup k entryByName of
+          Just e -> Map.insert k (StubCache.extractStub e.digest mod) acc
+          Nothing -> acc
+      )
+      diskStubs
+      (Map.toUnfoldable realMap :: Array _)
+  when (not (Map.isEmpty realMap)) $ liftEffect $ StubCache.saveStubs stubsPath updatedStubs
+  let
+    built = Array.mapMaybe (buildOne realMap entryByName updatedStubs) lazy.orderedKeys
+    placeholderNames = Set.fromFoldable $
+      Array.mapMaybe
+        (\(Tuple (Module m) isStub) -> if isStub then Just (unwrap m.name) else Nothing)
+        built
+    orderedMods = map (\(Tuple m _) -> m) built
+    digests = Map.fromFoldable (map (\e -> Tuple e.name e.digest) lazy.moduleEntries)
+    hooks = makeLazyHooks lazy placeholderNames
+  pure
+    { modules: sortModules (List.fromFoldable orderedMods)
+    , digests
+    , cacheable: true
+    , prepareFresh: hooks.prepareFresh
+    , materializeAll: hooks.materializeAll
+    }
+  where
+  buildOne realMap entryByName stubs k = case Map.lookup k realMap of
+    Just mod -> Just (Tuple mod false)
+    Nothing -> case Map.lookup k entryByName, Map.lookup k stubs of
+      Just e, Just s -> Just (Tuple (StubCache.makePlaceholderModule e s) true)
+      _, _ -> Nothing
+
+makeLazyHooks
+  :: LazyFrontendResult
+  -> Set String
+  -> { prepareFresh :: Module Ann -> Aff (Module Ann)
+     , materializeAll :: List (Module Ann) -> Aff (List (Module Ann))
+     }
+makeLazyHooks lazy placeholderNames = { prepareFresh, materializeAll }
+  where
+  prepareFresh mod@(Module m) =
+    if not (Set.member (unwrap m.name) placeholderNames) then pure mod
+    else liftEffect (lazy.materializeOne (unwrap m.name)) >>= case _ of
+      Left err -> throwError (error err)
+      Right actual -> pure actual
+
+  materializeAll mods =
+    let
+      missing = Array.filter (\k -> Set.member k placeholderNames)
+        (map (\(Module m) -> unwrap m.name) (Array.fromFoldable mods))
+    in
+      if Array.null missing then pure mods
+      else do
+        mat <- lazy.materializeKeys missing
+        traverse
+          ( \mod@(Module m) ->
+              if not (Set.member (unwrap m.name) placeholderNames) then pure mod
+              else case Map.lookup (unwrap m.name) mat of
+                Just actual -> pure actual
+                Nothing -> throwError (error ("Missing materialized module: " <> unwrap m.name))
+          )
+          mods

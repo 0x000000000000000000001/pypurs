@@ -44,6 +44,30 @@ pub fn Pypurs_Build_FileEmission_mkdirAndWriteIfChanged(
             Err(e) => panic!("{e}"),
         }
         std::fs::write(path_s.as_ref(), next).expect("writeFile failed");
+        invalidate_pycache(path_s.as_ref());
         Value::Unit
     })))
+}
+
+fn invalidate_pycache(file_path: &str) {
+    let p = std::path::Path::new(file_path);
+    if p.extension().and_then(|e| e.to_str()) != Some("py") {
+        return;
+    }
+    let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) else {
+        return;
+    };
+    let pycache_dir = parent.join("__pycache__");
+    let Ok(entries) = std::fs::read_dir(&pycache_dir) else {
+        return;
+    };
+    let prefix = format!("{stem}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str() {
+            if s.starts_with(&prefix) && s.ends_with(".pyc") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }

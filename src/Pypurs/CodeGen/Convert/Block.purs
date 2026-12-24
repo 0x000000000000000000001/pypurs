@@ -12,7 +12,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (any, foldl, foldr)
+import Data.Foldable (foldl, foldr)
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..), uncurry)
@@ -32,15 +32,15 @@ import Pypurs.CodeGen.Convert.Env
   , localVar
   , pureMode
   , pushTcoJoin
-  , pushTcoScope
   , registerLocalWorker
   )
 import Pypurs.CodeGen.Convert.Loops (tryEmitEffectLoop)
 import Pypurs.CodeGen.Convert.Tco
   ( codegenTcoJump
   , codegenTcoMutualLoop
-  , hasInnerTcoJoin
+  , codegenTcoReturn
   , isTcoJoin
+  , mkTcoLoopMode
   , toTcoBindings
   , toTcoJoin
   )
@@ -97,14 +97,14 @@ codegenBlockStatements cb = go []
       go acc mode env a
     PrimEffect pe | mode.effect ->
       let
-        Tuple expr' stmts = emitPrimEffectExpr cb env pe
+        r = emitPrimEffectExpr cb env pe
       in
-        emitFinalExpr (acc <> stmts) mode expr'
+        emitFinalExpr (acc <> r.stmts) mode r.expr
     App fn args | mode.tco, Just pop <- matchTcoCall mode e.currentModule fn ->
       let
         rArgs = cb.lowerMany env (NonEmptyArray.toArray args)
       in
-        acc <> rArgs.stmts <> codegenTcoJump pop rArgs.exprs
+        acc <> rArgs.stmts <> codegenTcoJump mode.currentLoop pop rArgs.exprs
     App fn args
       | mode.effect
       , Just loopStmts <-
@@ -155,8 +155,7 @@ stepLetRec cb go acc mode env curMod role lvl bindings body =
           _ -> freshName RefStrict (Just (asTcoMutualIdent (map _.name tco))) lvl env1
         isJoin = isTcoJoin mode.tcoScope role
         baseMode = if isJoin then mode else pureMode
-        isDirect = not (any (hasInnerTcoJoin tcoRefs <<< _.body) tco)
-        loopMode = (pushTcoScope (Tuple tcoIdent tcoRefs) baseMode) { directTco = isDirect }
+        loopMode = mkTcoLoopMode tcoIdent tcoRefs tco baseMode
         envWorkers = foldl (registerLocalTco lvl) env2
           (NonEmptyArray.toArray (NonEmptyArray.zip tcoNames tco))
         loopStmts = codegenTcoMutualLoop (codegenBlockStatements cb) false loopMode envWorkers
@@ -203,7 +202,8 @@ stepLet cb go acc mode env role ident lvl binding body =
         Tuple joinId env1 = freshName RefStrict ident lvl env
         resParams = freshNames RefStrict env1 join.arguments
         pyParams = map PyUserIdent resParams.value
-        joinBody = codegenBlockStatements cb mode resParams.accum join.body
+        joinMode = mode { currentLoop = Nothing, tcoCatch = Nothing }
+        joinBody = codegenBlockStatements cb joinMode resParams.accum join.body
         joinDef = PyDef
           { name: PyUserIdent joinId, params: pyParams, body: ensureNonEmpty joinBody }
       in
@@ -289,27 +289,23 @@ emitEffectStep
 emitEffectStep cb env rawEff mbIdent lvl =
   let
     eff = unwrapTyped rawEff
-    Tuple resExpr stmts1 = case eff of
+    r = case eff of
       TcoExpr _ (PrimEffect pe) -> emitPrimEffectExpr cb env pe
-      TcoExpr _ (EffectPure a) ->
-        let
-          r = cb.lowerExpr env a
-        in
-          Tuple r.expr r.stmts
+      TcoExpr _ (EffectPure a) -> cb.lowerExpr env a
       TcoExpr _ (UncurriedEffectApp fn args) ->
         let
           rFn = cb.lowerExpr env fn
           rArgs = cb.lowerMany rFn.env args
         in
-          Tuple (PyCall rFn.expr rArgs.exprs) (rFn.stmts <> rArgs.stmts)
+          { expr: PyCall rFn.expr rArgs.exprs, stmts: rFn.stmts <> rArgs.stmts, env: rArgs.env }
       _ ->
         let
-          r = cb.lowerExpr env eff
+          r0 = cb.lowerExpr env eff
         in
-          Tuple (PyCall r.expr []) r.stmts
-    Tuple bindId env1 = freshName RefStrict mbIdent lvl env
+          r0 { expr = PyCall r0.expr [] }
+    Tuple bindId env1 = freshName RefStrict mbIdent lvl r.env
   in
-    Tuple (stmts1 <> [ PyAssign (localVar (PyUserIdent bindId)) resExpr ]) env1
+    Tuple (r.stmts <> [ PyAssign (localVar (PyUserIdent bindId)) r.expr ]) env1
 
 unwrapTyped :: TcoExpr -> TcoExpr
 unwrapTyped = case _ of
@@ -317,24 +313,27 @@ unwrapTyped = case _ of
   other -> other
 
 emitPrimEffectExpr
-  :: BlockCallbacks -> CodegenEnv -> BackendEffect TcoExpr -> Tuple PyExpr (Array PyStmt)
+  :: BlockCallbacks -> CodegenEnv -> BackendEffect TcoExpr -> Lowered
 emitPrimEffectExpr cb env = case _ of
   EffectRefNew v ->
     let
       r = cb.lowerExpr env v
     in
-      Tuple (PyRuntimeCall RN.refClass [ r.expr ]) r.stmts
+      r { expr = PyRuntimeCall RN.refClass [ r.expr ] }
   EffectRefRead ref ->
     let
       r = cb.lowerExpr env ref
     in
-      Tuple (PyAttr r.expr "value") r.stmts
+      r { expr = PyAttr r.expr "value" }
   EffectRefWrite ref v ->
     let
       rRef = cb.lowerExpr env ref
       rVal = cb.lowerExpr rRef.env v
     in
-      Tuple PyUnit (rRef.stmts <> rVal.stmts <> [ PyAssign (PyAttr rRef.expr "value") rVal.expr ])
+      { expr: PyUnit
+      , stmts: rRef.stmts <> rVal.stmts <> [ PyAssign (PyAttr rRef.expr "value") rVal.expr ]
+      , env: rVal.env
+      }
 
 emitReturn :: BlockCallbacks -> Array PyStmt -> BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt
 emitReturn cb acc mode env ex =
@@ -345,7 +344,7 @@ emitReturn cb acc mode env ex =
 
 emitFinalExpr :: Array PyStmt -> BlockMode -> PyExpr -> Array PyStmt
 emitFinalExpr acc mode expr = case mode.return of
-  Return -> Array.snoc acc (PyReturn (Just expr))
+  Return -> acc <> codegenTcoReturn mode.tcoCatch expr
   Discard -> Array.snoc acc (PyExprStmt expr)
   Continue -> acc <> [ PyExprStmt expr ]
   UntilBreak -> Array.snoc acc (PyIf expr [ PyBreak ] [])

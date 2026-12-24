@@ -32,6 +32,7 @@ printRuntime helpers =
       , if need RN.failHelper then Just runtimeFail else Nothing
       , if need RN.refClass then Just runtimeRef else Nothing
       , if need RN.leftClass then Just runtimeLeft else Nothing
+      , if need RN.tcoJumpClass || need RN.isTcoJumpHelper then Just runtimeTcoJump else Nothing
       , Just runtimeFfiHelpers
       , Just runtimeAffBridge
       , Just runtimeAffCancel
@@ -162,6 +163,21 @@ runtimeLeft = String.joinWith "\n"
   , ""
   , "    def __init__(self, v: Any) -> None:"
   , "        self.v = v"
+  ]
+
+runtimeTcoJump :: String
+runtimeTcoJump = String.joinWith "\n"
+  [ "class TcoJump:"
+  , "    __slots__ = ('_0', '_1', '_2')"
+  , ""
+  , "    def __init__(self, target: str, tag: int, args: tuple[Any, ...]) -> None:"
+  , "        self._0 = target"
+  , "        self._1 = tag"
+  , "        self._2 = args"
+  , ""
+  , ""
+  , "def is_tco_jump(val: Any) -> bool:"
+  , "    return type(val) is TcoJump"
   ]
 
 runtimeFfiHelpers :: String

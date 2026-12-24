@@ -9,12 +9,12 @@ import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty (NonEmptyArray)
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (any, fold, foldl, foldr)
+import Data.Foldable (fold, foldl, foldr)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
 import Data.Set (Set)
 import Data.Set as Set
-import Data.Tuple (Tuple(..), fst, snd, uncurry)
+import Data.Tuple (Tuple(..), fst, uncurry)
 import Pypurs.CodeGen.Convert.Bindings (emitTopClassified, emitTopLazy)
 import Pypurs.CodeGen.Convert.Env
   ( CodegenEnv(..)
@@ -33,7 +33,6 @@ import Pypurs.CodeGen.Convert.Env
   , lazyTopLevel
   , localVar
   , pureMode
-  , pushTcoScope
   , registerTopWorker
   , workerIdentFor
   )
@@ -44,7 +43,7 @@ import Pypurs.CodeGen.Convert.Env
   , extractModuleCtors
   ) as Env
 import Pypurs.CodeGen.Convert.Expr (classifyFn, codegenBlockStatements, isLazyBinding)
-import Pypurs.CodeGen.Convert.Tco (codegenTcoMutualLoop, hasInnerTcoJoin, toTcoBindings)
+import Pypurs.CodeGen.Convert.Tco (codegenTcoMutualLoop, mkTcoLoopMode, toTcoBindings)
 import Pypurs.CodeGen.Normalize (normalizeGroup)
 import Pypurs.Foreign.Bridge (bridgeForeignExport)
 import Pypurs.Foreign.Scan (PyFfiFileInfo)
@@ -219,9 +218,8 @@ codegenTopTcoGroup env curMod tco =
   let
     tcoNames = map _.name tco
     tcoIdent = asTcoMutualIdent tcoNames
-    tcoRefs = Tuple tcoIdent (map (TcoTopLevel <<< Qualified (Just curMod)) tcoNames)
-    isDirect = not (any (hasInnerTcoJoin (snd tcoRefs) <<< _.body) tco)
-    mode = (pushTcoScope tcoRefs pureMode) { directTco = isDirect }
+    tcoRefs = map (TcoTopLevel <<< Qualified (Just curMod)) tcoNames
+    mode = mkTcoLoopMode tcoIdent tcoRefs tco pureMode
     env1 = foldr boundTopLevel env tcoNames
     tcoArr = NonEmptyArray.toArray tco
     envWorkers = foldl

@@ -19,6 +19,8 @@ module Pypurs.RuntimeNames
   , failHelper
   , refClass
   , leftClass
+  , tcoJumpClass
+  , isTcoJumpHelper
   , affHelper
   , affSyncHelper
   , affCallbackHelper
@@ -84,6 +86,12 @@ refClass = "Ref"
 
 leftClass :: String
 leftClass = "LeftBox"
+
+tcoJumpClass :: String
+tcoJumpClass = "TcoJump"
+
+isTcoJumpHelper :: String
+isTcoJumpHelper = "is_tco_jump"
 
 affHelper :: String
 affHelper = "pypurs_aff"

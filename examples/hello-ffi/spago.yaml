@@ -1,0 +1,49 @@
+package:
+  name: hello-ffi
+  dependencies:
+    - aff
+    - console
+    - effect
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    aff:
+      path: ../../../pypurs-aff
+    arrays:
+      path: ../../../pypurs-arrays
+    console:
+      path: ../../../pypurs-console
+    control:
+      path: ../../../pypurs-control
+    datetime:
+      path: ../../../pypurs-datetime
+    effect:
+      path: ../../../pypurs-effect
+    enums:
+      path: ../../../pypurs-enums
+    exceptions:
+      path: ../../../pypurs-exceptions
+    foldable-traversable:
+      path: ../../../pypurs-foldable-traversable
+    functions:
+      path: ../../../pypurs-functions
+    integers:
+      path: ../../../pypurs-integers
+    numbers:
+      path: ../../../pypurs-numbers
+    partial:
+      path: ../../../pypurs-partial
+    prelude:
+      path: ../../../pypurs-prelude
+    refs:
+      path: ../../../pypurs-refs
+    st:
+      path: ../../../pypurs-st
+    strings:
+      path: ../../../pypurs-strings
+    unfoldable:
+      path: ../../../pypurs-unfoldable
+    unsafe-coerce:
+      path: ../../../pypurs-unsafe-coerce

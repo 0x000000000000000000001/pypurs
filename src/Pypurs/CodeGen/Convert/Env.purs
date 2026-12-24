@@ -11,6 +11,7 @@ module Pypurs.CodeGen.Convert.Env
   , LocalWorker
   , CodegenEnv(..)
   , TcoBinding
+  , TcoCatch
   , TcoJoin
   , ReturnMode(..)
   , BlockMode
@@ -145,11 +146,19 @@ data ReturnMode
 
 derive instance Eq ReturnMode
 
+type TcoCatch =
+  { ident :: Ident
+  , isMulti :: Boolean
+  , maxArgs :: Int
+  }
+
 type BlockMode =
   { effect :: Boolean
   , return :: ReturnMode
   , tco :: Boolean
   , directTco :: Boolean
+  , currentLoop :: Maybe Ident
+  , tcoCatch :: Maybe TcoCatch
   , tcoScope :: TcoScope
   , tcoJoins :: Set LocalRef
   }
@@ -184,6 +193,8 @@ pureMode =
   , return: Return
   , tco: false
   , directTco: false
+  , currentLoop: Nothing
+  , tcoCatch: Nothing
   , tcoScope: List.Nil
   , tcoJoins: Set.empty
   }
@@ -201,7 +212,14 @@ pushTcoJoin :: LocalRef -> BlockMode -> BlockMode
 pushTcoJoin ref mode = mode { tcoJoins = Set.insert ref mode.tcoJoins }
 
 noTco :: BlockMode -> BlockMode
-noTco = _ { tco = false, directTco = false, tcoScope = List.Nil, tcoJoins = Set.empty }
+noTco = _
+  { tco = false
+  , directTco = false
+  , currentLoop = Nothing
+  , tcoCatch = Nothing
+  , tcoScope = List.Nil
+  , tcoJoins = Set.empty
+  }
 
 boundTopLevel :: Ident -> CodegenEnv -> CodegenEnv
 boundTopLevel ident (CodegenEnv env) =

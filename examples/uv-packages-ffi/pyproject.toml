@@ -1,0 +1,8 @@
+[project]
+name = "pypurs-uv-packages-ffi"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+fast = ["orjson>=3.10"]

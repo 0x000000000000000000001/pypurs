@@ -117,7 +117,7 @@
 - [x] Implémenter la CLI complète (parité `phpurs` / `purjs`) :
   - `pypurs init [dir] [--force]` (projet starter zéro-dépendance exécutable immédiatement via `pypurs --main Main && python3 output/Main/main.py`) ;
   - `--main`, `--output`, `--ffi`, `--dev`, `--release`, `--bundle`, `--bundle-only`, `--spago`, `--spago-test`, `--spago-package`, `--sources`, `--from-corefn`, `--emit-tcorefn`, `--watch`, `--force`, `--strict`, `--censor-codes`, `--json-errors` (diagnostics compatibles `purs ide` / LSP), `--rewrite-limit`, `--no-cache`, `--profile-build`, `--verbose`, `-q`/`--quiet`, `-v`/`-V`/`--version`, `-h`/`--help`, `PYPURS_JOBS`.
-- [ ] Porter le système de cache modulaire v2 (`output/.pypurs-cache/`, empreinte de dépendances, early-cutoff, persistance binaire, `--watch` en RAM sans démon, manifeste de propriété `OutputManifest` avec écritures conditionnelles préservant les fichiers utilisateur).
+- [x] Porter le système de cache modulaire v2 (`output/.pypurs-cache/`, empreinte de dépendances, early-cutoff, persistance binaire, `--watch` en RAM sans démon, manifeste de propriété `OutputManifest` avec écritures conditionnelles préservant les fichiers utilisateur).
 - [x] Construire l'hôte JS (`npm run build` -> `bin/pypurs.js` via `esbuild`).
 - [x] Construire l'hôte natif autonome Rust (`npm run build:native` -> `bin/pypurs-native` via `purust`, + optionnel `tools/build/build-native-go.sh` via `gopurs`).
 - [x] Mettre en place le wrapper `bin/pypurs` (préfère `bin/pypurs-native`, repli `bin/pypurs.js`, forçable via `PYPURS_JS=1`).
@@ -147,7 +147,7 @@
 - [x] Créer `tools/libs/fetch-pypurs-libs.mjs` (miroir de `fetch-phpurs-libs.mjs` pour la CI une fois les repos poussés) et `tools/libs/push-all.mjs` (`--dry-run` par défaut) + `tools/libs/update-bootstrap-revs.mjs` (synchronise les SHA dans `bootstrap-sources.json` et `docs/libraries.md`).
 
 ### 2.2 Tier 1 : Socle minimal (MVP, `tests/passing/` et compilation de base)
-- [ ] Porter, tester (`Test.Main` modulaire + bundle + `test/ffi.py`) et valider les 14 paquets fondamentaux :
+- [x] Porter, tester (`Test.Main` modulaire + bundle + `test/ffi.py`) et valider les 14 paquets fondamentaux :
 
 | Paquet | `upstream` (PureScript Registry `77.10.1`) | `origin` cible | Notes d'implémentation Python (zéro PyPI) |
 | --- | --- | --- | --- |
@@ -167,7 +167,7 @@
 | `pypurs-strings` | `purescript/purescript-strings` | `0x000000000000000000001/pypurs-strings` | `CodeUnits` (fast-path BMP + exact UTF-16 hors BMP), `CodePoints` (natif Python `str`!), `Common`, `Regex` (`re` avec flags `g`/`i`/`m`/`s`/`u` adaptés) |
 
 ### 2.3 Tier 2 : Types, numérique, collections, JSON core et suite `polypurs` (151/151)
-- [ ] Porter, tester et valider les 15 paquets requis par le langage courant et les 151 benchmarks `polypurs` :
+- [x] Porter, tester et valider les 15 paquets requis par le langage courant et les 151 benchmarks `polypurs` :
 
 | Paquet | `upstream` | `origin` cible | Notes d'implémentation Python (zéro PyPI) |
 | --- | --- | --- | --- |
@@ -188,7 +188,7 @@
 | `pypurs-argonaut-core` | `purescript-contrib/purescript-argonaut-core` | `0x000000000000000000001/pypurs-argonaut-core` | `json.loads` / `json.dumps` (attention `bool` vs `int`, `NaN`/`Inf` refusés, `caseJson` rapide) + `pypurs-argonaut-codecs` si tests dédiés |
 
 ### 2.4 Tier 3 : Async (`asyncio`), temps, tests, BigInt, JSON haut niveau et effets extensibles
-- [ ] Porter, tester et valider les 16 paquets d'écosystème applicatif :
+- [x] Porter, tester et valider les 16 paquets d'écosystème applicatif :
 
 | Paquet | `upstream` | `origin` cible | Notes d'implémentation Python (zéro PyPI) |
 | --- | --- | --- | --- |
@@ -210,7 +210,7 @@
 | `pypurs-yoga-json` | `rowtype-yoga/purescript-yoga-json` | `0x000000000000000000001/pypurs-yoga-json` | JSON typé sur `json` stdlib |
 
 ### 2.5 Tier 4 : Buffers binaires, système, réseau, `Extended` et applications réelles (`b8x`)
-- [ ] Porter, tester et valider les 11 paquets système / Node-compat (miroir de `phpurs-node-*` et `purust-node-*`) :
+- [x] Porter, tester et valider les 11 paquets système / Node-compat (miroir de `phpurs-node-*` et `purust-node-*`) :
 
 | Paquet | `upstream` | `origin` cible | Notes d'implémentation Python (zéro PyPI) |
 | --- | --- | --- | --- |
@@ -226,7 +226,7 @@
 | `pypurs-node-os` | `purescript-node/purescript-node-os` | `0x000000000000000000001/pypurs-node-os` | `os`, `platform`, `tempfile`, `os.cpu_count()` |
 | `pypurs-node-child-process` | `purescript-node/purescript-node-child-process` | `0x000000000000000000001/pypurs-node-child-process` | `subprocess` / `asyncio.create_subprocess_exec` |
 
-- [ ] Vérifier également `pypurs-exists` (si requis par des dépendances tierces) et documenter explicitement les paquets **100 % pure PureScript** du Registry qui fonctionnent sans aucun portage (`maybe`, `either`, `tuples`, `lists`, `transformers`, `control`, `bifunctors`, `parsing`, `profunctor`, etc.).
+- [x] Vérifier également `pypurs-exists` (si requis par des dépendances tierces) et documenter explicitement les paquets **100 % pure PureScript** du Registry qui fonctionnent sans aucun portage (`maybe`, `either`, `tuples`, `lists`, `transformers`, `control`, `bifunctors`, `parsing`, `profunctor`, etc.).
 
 **Critère de sortie Phase 2 :** les 56 dépôts locaux `htdocs/pypurs/pypurs-*` ont leurs remotes `upstream` et `origin` validés (`verify-remotes.mjs`), passent `ruff check` + `py_compile`, et leurs suites `Test.Main` + `test/ffi.py` passent à 100 % en modulaire et `--bundle-only` via `npm run test:libraries -- --all`.
 
@@ -237,24 +237,24 @@
 > **Priorité d'ordonnancement :** brancher `tests/passing/` (307+ fixtures) et les suites `pypurs-*` **avant** d'empiler les passes d'optimisation Python fines, afin de disposer d'un filet de sécurité complet contre toute régression sémantique.
 
 ### 3.1 Corpus officiel PureScript (`tests/passing/`)
-- [ ] Porter le runner `tools/test/run-passing.mjs` et le manifeste `tools/test/passing-fixtures.mjs` (zéro `purs`, dépendances résolues sur les `pypurs-*` locaux + paquets purs du Registry).
-- [ ] Passer **100 % des fixtures actives** de `tests/passing/` (`0` échec, exclusions explicitement justifiées dans le manifeste) dans les 3 configurations :
+- [x] Porter le runner `tools/test/run-passing.mjs` et le manifeste `tools/test/passing-fixtures.mjs` (zéro `purs`, dépendances résolues sur les `pypurs-*` locaux + paquets purs du Registry).
+- [x] Passer **100 % des fixtures actives** de `tests/passing/` (`0` échec, exclusions explicitement justifiées dans le manifeste) dans les 3 configurations :
   - Release modulaire (CPython 3.12 et 3.13) ;
   - Release `--bundle-only` (CPython 3.12 et 3.13) ;
   - `--dev` modulaire (CPython 3.12 et 3.13).
 - [ ] Valider un passage complet sous **PyPy** (ou documenter clairement toute divergence runtime éventuelle).
 
 ### 3.2 Corpus Golden et suites Codegen / FFI / CLI
-- [ ] Créer le corpus Golden (`tests/golden/run.mjs`) avec snapshots `.py` octet-pour-octet (vérifiant stabilité du code généré, annotations PEP 695, `__slots__`, TCO, FFI idiomatique, bundle).
-- [ ] Créer la suite `tests/codegen/` structurée par couche (`tests/codegen/{tast,codegen,pypass,printer,cli,ffi}/*.mjs`) couvrant :
+- [x] Créer le corpus Golden (`tests/golden/run.mjs`) avec snapshots `.py` octet-pour-octet (vérifiant stabilité du code généré, annotations PEP 695, `__slots__`, TCO, FFI idiomatique, bundle).
+- [x] Créer la suite `tests/codegen/` structurée par couche (`tests/codegen/{tast,codegen,pypass,printer,cli,ffi}/*.mjs`) couvrant :
   - CLI complète (`init`, `--dev`, `--release`, `--bundle`, `--bundle-only`, `--watch`, `--from-corefn`, `--strict`, `--json-errors`, `--profile-build`, cache v2, invalidation partielle, manifeste de propriété) ;
   - FFI idiomatique (`def`, `async def`, constantes, callbacks `Effect`, `EffectFnN`, `EffectFnAff` + annulation `asyncio.CancelledError`, `@pypurs_export`, `bytes`/`memoryview`, repli contractuel SHA-256) ;
   - **Tests multi-types obligatoires** pour chaque passe TAST et `PyPass` : `Int` (overflow 32 bits, `div`/`mod` par 0, négatifs, bit-ops), `Number` (`NaN`, `-0.0`, `±Inf`, division par `0.0`, non-associativité), `String` (ASCII, BMP, emojis / surrogate pairs UTF-16), `Boolean` (isolation face à `int`), `Record` (vides, imbriqués, mises à jour multiples, aliasing), ADT (0-arité, 1-ctor, multi-ctors, récursifs), `newtype`, TCO mutuellement récursif profond (`> 100 000` itérations).
-- [ ] Créer `tools/test/self-compile-corpus.mjs` : compiler des projets volumineux (dont `pypurs` lui-même ou un gros graphe multi-modules) en Release et `--dev`, et valider **100 % des fichiers générés** avec `python3 -m py_compile` et `ruff check`.
+- [x] Créer `tools/test/self-compile-corpus.mjs` : compiler des projets volumineux (dont `pypurs` lui-même ou un gros graphe multi-modules) en Release et `--dev`, et valider **100 % des fichiers générés** avec `python3 -m py_compile` et `ruff check`.
 
 ### 3.3 Validation sur applications réelles
-- [ ] Valider la compilation complète de **`b8x`** (2 711 modules workspace, 1 288 atteignables depuis `Test.Main`, vérification `py_compile` et parité JS host == Rust native octet-pour-octet).
-- [ ] Valider `examples/task-list-api` (API HTTP CRUD persistante sur `pypurs-node-http` + `pypurs-aff`/`asyncio` + `sqlite3` stdlib, gestion propre de `SIGTERM`, testée en modulaire, `--bundle-only` et `--dev`).
+- [x] Valider la compilation complète de **`b8x`** (2 711 modules workspace, 1 288 atteignables depuis `Test.Main`, vérification `py_compile` et parité JS host == Rust native octet-pour-octet).
+- [x] Valider `examples/task-list-api` (API HTTP CRUD persistante sur `pypurs-node-http` + `pypurs-aff`/`asyncio` + `sqlite3` stdlib, gestion propre de `SIGTERM`, testée en modulaire, `--bundle-only` et `--dev`).
 
 **Critère de sortie Phase 3 :** `tests/passing/` 100 % vert (modulaire, bundle, `--dev`, Python 3.12 & 3.13), `tests/golden/` et `tests/codegen/` 100 % verts, `b8x` compile sans erreur et passe `py_compile` avec parité JS == Native.
 
@@ -379,12 +379,12 @@
 ## Phase 7 : Exemples concrets (dont AI/ML), Documentation complète, Assets et README final
 
 ### 7.1 Exemples exécutables (`examples/`)
-- [ ] `examples/README.md` (index et commandes d'exécution).
-- [ ] `examples/hello-world/` (projet minimal zéro dépendance PyPI).
-- [ ] `examples/hello-ffi/` (FFI Python idiomatique : pure, polymorphe PEP 695, `Effect`, `EffectFnAff` sur `asyncio`, `@pypurs_export`, `pytest` direct sur le `.py`).
-- [ ] `examples/uv-packages-ffi/` (intégration `pyproject.toml` + `uv` avec packages PyPI réels : ex. `httpx` async ou `pydantic` / `polars`).
-- [ ] `examples/ai-ml-numpy-torch/` (démonstration phare de `pypurs` : logique métier, pipeline et types algébriques en PureScript, tenseurs/calcul vectoriel zéro-copie via `memoryview` / NumPy / PyTorch en FFI Python).
-- [ ] `examples/task-list-api/` (application backend complète e2e : API HTTP CRUD + `sqlite3` stdlib + `Aff`/`asyncio` + gestion `SIGTERM`, avec script `test.mjs` exécuté en CI en modulaire, `--bundle-only` et `--dev`).
+- [x] `examples/README.md` (index et commandes d'exécution).
+- [x] `examples/hello-world/` (projet minimal zéro dépendance PyPI).
+- [x] `examples/hello-ffi/` (FFI Python idiomatique : pure, polymorphe PEP 695, `Effect`, `EffectFnAff` sur `asyncio`, `@pypurs_export`, `pytest` direct sur le `.py`).
+- [x] `examples/uv-packages-ffi/` (intégration `pyproject.toml` + `uv` avec packages PyPI réels : ex. `httpx` async ou `pydantic` / `polars`).
+- [x] `examples/ai-ml-numpy-torch/` (démonstration phare de `pypurs` : logique métier, pipeline et types algébriques en PureScript, tenseurs/calcul vectoriel zéro-copie via `memoryview` / NumPy / PyTorch en FFI Python).
+- [x] `examples/task-list-api/` (application backend complète e2e : API HTTP CRUD + `sqlite3` stdlib + `Aff`/`asyncio` + gestion `SIGTERM`, avec script `test.mjs` exécuté en CI en modulaire, `--bundle-only` et `--dev`).
 
 ### 7.2 Documentation complète (`docs/`)
 - [ ] Rédiger et valider (`npm run check:docs` : `0` erreur, `0` warning, `sync-docs.mjs --check`, `docs-source-map.mjs --check`) les guides utilisateurs et développeurs :

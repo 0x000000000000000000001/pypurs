@@ -1,0 +1,16 @@
+package:
+  name: uv-packages-ffi
+  dependencies:
+    - console
+    - effect
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    console:
+      path: ../../../pypurs-console
+    effect:
+      path: ../../../pypurs-effect
+    prelude:
+      path: ../../../pypurs-prelude

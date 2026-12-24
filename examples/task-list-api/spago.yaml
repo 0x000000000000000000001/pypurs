@@ -1,0 +1,87 @@
+package:
+  name: task-list-api
+  dependencies:
+    - console
+    - effect
+    - integers
+    - maybe
+    - node-buffer
+    - node-event-emitter
+    - node-http
+    - node-net
+    - node-process
+    - node-streams
+    - nullable
+    - prelude
+    - refs
+    - strings
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    arraybuffer-types:
+      path: ../../../pypurs-arraybuffer-types
+    arrays:
+      path: ../../../pypurs-arrays
+    console:
+      path: ../../../pypurs-console
+    control:
+      path: ../../../pypurs-control
+    datetime:
+      path: ../../../pypurs-datetime
+    effect:
+      path: ../../../pypurs-effect
+    enums:
+      path: ../../../pypurs-enums
+    exceptions:
+      path: ../../../pypurs-exceptions
+    foldable-traversable:
+      path: ../../../pypurs-foldable-traversable
+    foreign:
+      path: ../../../pypurs-foreign
+    foreign-object:
+      path: ../../../pypurs-foreign-object
+    functions:
+      path: ../../../pypurs-functions
+    integers:
+      path: ../../../pypurs-integers
+    js-date:
+      path: ../../../pypurs-js-date
+    node-buffer:
+      path: ../../../pypurs-node-buffer
+    node-event-emitter:
+      path: ../../../pypurs-node-event-emitter
+    node-fs:
+      path: ../../../pypurs-node-fs
+    node-http:
+      path: ../../../pypurs-node-http
+    node-net:
+      path: ../../../pypurs-node-net
+    node-os:
+      path: ../../../pypurs-node-os
+    node-path:
+      path: ../../../pypurs-node-path
+    node-process:
+      path: ../../../pypurs-node-process
+    node-streams:
+      path: ../../../pypurs-node-streams
+    nullable:
+      path: ../../../pypurs-nullable
+    numbers:
+      path: ../../../pypurs-numbers
+    partial:
+      path: ../../../pypurs-partial
+    prelude:
+      path: ../../../pypurs-prelude
+    record:
+      path: ../../../pypurs-record
+    refs:
+      path: ../../../pypurs-refs
+    st:
+      path: ../../../pypurs-st
+    strings:
+      path: ../../../pypurs-strings
+    unfoldable:
+      path: ../../../pypurs-unfoldable
+    unsafe-coerce:
+      path: ../../../pypurs-unsafe-coerce
