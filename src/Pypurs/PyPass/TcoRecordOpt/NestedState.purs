@@ -93,7 +93,7 @@ tryScalarizeOne used pId body = do
   let pKey = identToString pId
   shape <- inferConsistentShape pKey body
   let paths = shapePaths shape
-  if Array.length paths < 2 || Array.length paths > 16 then Nothing
+  if Array.length paths < 2 || Array.length paths > 24 then Nothing
   else if not (checkAllUsesSafe pKey shape body) then Nothing
   else
     let

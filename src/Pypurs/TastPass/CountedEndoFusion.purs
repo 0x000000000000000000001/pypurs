@@ -1,7 +1,8 @@
 -- | Fuse closed iterated endofunction composition chains (e.g. Church-style
 -- | builders and additive/multiplicative compositions applied to pure scalar
--- | `Int -> Int` callbacks) into guarded counted TCO loops. Falls back to the
--- | original closure chain on negative depths or count overflow.
+-- | `a -> a` callbacks across `Int`, `Number`, `String`, and `Boolean`) into
+-- | guarded counted TCO loops. Preserves strict per-step evaluation order
+-- | (no IEEE-754 reassociation) and falls back on negative depths or overflow.
 module Pypurs.TastPass.CountedEndoFusion
   ( optimize
   , module Emit
@@ -24,31 +25,33 @@ import Pypurs.TastPass.Common.Names (freshPrefixFor)
 import Pypurs.TastPass.Common.NeutralExpr
   ( Binder
   , bounded
+  , collectFlatApps
+  , exprTypeOf
   , hasType
-  , int
   , peel
   , require
   , scalarInput
   , typed
+  , valueInput
   )
-import Pypurs.TastPass.Common.ScalarWorker (makeWorkerWithBody)
+import Pypurs.TastPass.Common.ScalarWorker (makeTypedWorkerWithBody)
 import Pypurs.TastPass.Common.Scope (descendLocals)
 import Pypurs.TastPass.CountedEndoFusion.Discover
   ( Context
-  , callArgs
   , discoverProducers
   , level
   , oneAbs
   , sameModuleVar
   )
 import Pypurs.TastPass.CountedEndoFusion.Emit (CountExpr(..), maxSafeInput) as Emit
-import Pypurs.TastPass.CountedEndoFusion.Emit (CountExpr, makeGuard, maxSafeInput, unary)
+import Pypurs.TastPass.CountedEndoFusion.Emit (CountExpr, makeGuard, maxSafeInput, unaryOf)
 import Pypurs.TastPass.Protocol (Result, privateName, smallModule, unchanged)
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax
   ( BackendOperator(..)
+  , BackendOperator1(..)
   , BackendOperator2(..)
   , BackendOperatorNum(..)
   , BackendSyntax(..)
@@ -57,28 +60,69 @@ import PureScript.Backend.Optimizer.Syntax
 
 type Locals = Set Binder
 
-pureEndoBody :: NeutralExpr -> Maybe NeutralExpr
-pureEndoBody expr = do
-  require (bounded Budget.endoMaxArity expr && hasType unary expr)
+isSupportedValType :: ExprType -> Boolean
+isSupportedValType = case _ of
+  Int -> true
+  Number -> true
+  String -> true
+  Boolean -> true
+  _ -> false
+
+pureEndoBody :: ExprType -> NeutralExpr -> Maybe NeutralExpr
+pureEndoBody valTy expr = do
+  require
+    (isSupportedValType valTy && bounded Budget.endoMaxArity expr && hasType (unaryOf valTy) expr)
   fn <- oneAbs expr
-  require (hasType Int fn.body)
+  require (hasType valTy fn.body)
   rewrite (level fn.binder) fn.body
   where
-  valueRef = typed Int (NeutralExpr (Local (Just (Ident "value")) (Level 1)))
+  valueRef = typed valTy (NeutralExpr (Local (Just (Ident "value")) (Level 1)))
   rewrite paramLvl e = case peel e of
     Local _ l | l == paramLvl -> Just valueRef
-    Lit (LitInt k) -> Just (int k)
-    PrimOp (Op2 (OpIntNum op) a b)
-      | op == OpAdd || op == OpSubtract || op == OpMultiply -> do
-          a' <- rewrite paramLvl a
-          b' <- rewrite paramLvl b
-          pure (typed Int (NeutralExpr (PrimOp (Op2 (OpIntNum op) a' b'))))
+    Lit lit | litMatches valTy lit -> Just (typed valTy (NeutralExpr (Lit lit)))
+    PrimOp (Op1 op a) | op1Matches valTy op -> do
+      a' <- rewrite paramLvl a
+      pure (typed valTy (NeutralExpr (PrimOp (Op1 op a'))))
+    PrimOp (Op2 op a b) | op2Matches valTy op -> do
+      a' <- rewrite paramLvl a
+      b' <- rewrite paramLvl b
+      pure (typed valTy (NeutralExpr (PrimOp (Op2 op a' b'))))
     _ -> Nothing
+
+litMatches :: forall a. ExprType -> Literal a -> Boolean
+litMatches valTy = case _ of
+  LitInt _ -> valTy == Int
+  LitNumber _ -> valTy == Number
+  LitString _ -> valTy == String
+  LitBoolean _ -> valTy == Boolean
+  _ -> false
+
+op1Matches :: ExprType -> BackendOperator1 -> Boolean
+op1Matches valTy = case _ of
+  OpIntNegate -> valTy == Int
+  OpIntBitNot -> valTy == Int
+  OpNumberNegate -> valTy == Number
+  OpBooleanNot -> valTy == Boolean
+  _ -> false
+
+op2Matches :: ExprType -> BackendOperator2 -> Boolean
+op2Matches valTy = case _ of
+  OpIntNum op -> valTy == Int && (op == OpAdd || op == OpSubtract || op == OpMultiply)
+  OpIntBitAnd -> valTy == Int
+  OpIntBitOr -> valTy == Int
+  OpIntBitXor -> valTy == Int
+  OpNumberNum op ->
+    valTy == Number && (op == OpAdd || op == OpSubtract || op == OpMultiply || op == OpDivide)
+  OpStringAppend -> valTy == String
+  OpBooleanAnd -> valTy == Boolean
+  OpBooleanOr -> valTy == Boolean
+  _ -> false
 
 type Site =
   { workerName :: Ident
   , guardName :: Ident
   , origProd :: Ident
+  , valType :: ExprType
   , countExpr :: CountExpr
   , maxN :: Int
   , stepBody :: NeutralExpr
@@ -109,13 +153,14 @@ scan ctx wPrefix gPrefix producers available expr@(NeutralExpr syntax) = do
             { workerName: wName
             , guardName: gName
             , origProd: m.prodName
+            , valType: m.valType
             , countExpr: m.countExpr
             , maxN: m.maxN
             , stepBody: m.stepBody
             }
         modify_ (\s -> s { nextSite = idx + 1, sites = A.snoc s.sites site })
         pure
-          ( typed Int
+          ( typed m.valType
               ( NeutralExpr
                   ( App (NeutralExpr (Var (Qualified (Just ctx.name) gName)))
                       (NEA.cons' m.count [ m.seed ])
@@ -131,6 +176,7 @@ matchSite
   -> NeutralExpr
   -> Maybe
        { prodName :: Ident
+       , valType :: ExprType
        , countExpr :: CountExpr
        , maxN :: Int
        , count :: NeutralExpr
@@ -138,18 +184,33 @@ matchSite
        , stepBody :: NeutralExpr
        }
 matchSite ctx producers available expr = do
-  require (hasType Int expr)
-  c <- callArgs expr
-  prodName <- sameModuleVar ctx c.fn
+  let Tuple fn args = collectFlatApps expr
+  prodName <- sameModuleVar ctx fn
   countExpr <- Map.lookup prodName producers
   let maxN = maxSafeInput countExpr
   require (maxN >= 0)
-  case c.args of
+  case args of
     [ count, cbExpr, seed ] -> do
-      require (scalarInput available count && scalarInput available seed)
-      stepBody <- pureEndoBody cbExpr
-      pure { prodName, countExpr, maxN, count, seed, stepBody }
+      valTy <- inferSiteValType expr cbExpr seed
+      require (isSupportedValType valTy)
+      require (scalarInput available count && valueInput valTy available seed)
+      stepBody <- pureEndoBody valTy cbExpr
+      pure { prodName, valType: valTy, countExpr, maxN, count, seed, stepBody }
     _ -> Nothing
+
+inferSiteValType :: NeutralExpr -> NeutralExpr -> NeutralExpr -> Maybe ExprType
+inferSiteValType expr cbExpr seed = case exprTypeOf expr of
+  Just ty -> Just ty
+  Nothing -> case exprTypeOf cbExpr of
+    Just (Func [ a ] b) | a == b -> Just a
+    _ -> case exprTypeOf seed of
+      Just ty -> Just ty
+      Nothing -> case peel seed of
+        Lit (LitInt _) -> Just Int
+        Lit (LitNumber _) -> Just Number
+        Lit (LitString _) -> Just String
+        Lit (LitBoolean _) -> Just Boolean
+        _ -> Nothing
 
 optimize :: BackendModule -> Result
 optimize mod
@@ -171,13 +232,15 @@ emitModule mod ctx producers =
       [ { recursive: true
         , bindings:
             [ Tuple s.workerName
-                (makeWorkerWithBody (Qualified (Just mod.name) s.workerName) s.stepBody)
+                ( makeTypedWorkerWithBody s.valType (Qualified (Just mod.name) s.workerName)
+                    s.stepBody
+                )
             ]
         }
       , { recursive: false
         , bindings:
             [ Tuple s.guardName
-                ( makeGuard
+                ( makeGuard s.valType
                     (Qualified (Just mod.name) s.origProd)
                     (Qualified (Just mod.name) s.workerName)
                     s.countExpr

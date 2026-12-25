@@ -6,6 +6,7 @@ module Pypurs.TastPass.Common.NeutralExpr
   , collectFlatApps
   , distinct
   , distinctBinderLevels
+  , exprTypeOf
   , extractLetFrames
   , hasType
   , int
@@ -22,6 +23,7 @@ module Pypurs.TastPass.Common.NeutralExpr
   , scalarInput
   , signature
   , typed
+  , valueInput
   ) where
 
 import Prelude
@@ -222,6 +224,11 @@ hasType ty (NeutralExpr (Typed actual _)) = ty == actual
 hasType ty (NeutralExpr (Syn.TypeApp e _)) = hasType ty e
 hasType _ _ = false
 
+exprTypeOf :: NeutralExpr -> Maybe ExprType
+exprTypeOf (NeutralExpr (Typed actual _)) = Just actual
+exprTypeOf (NeutralExpr (Syn.TypeApp e _)) = exprTypeOf e
+exprTypeOf _ = Nothing
+
 local :: Level -> NeutralExpr -> Boolean
 local level expr = case peel expr of
   Local _ actual -> level == actual
@@ -260,6 +267,16 @@ distinctBinderLevels bs = distinct (map (\(Tuple _ l) -> l) bs)
 scalarInput :: Set Binder -> NeutralExpr -> Boolean
 scalarInput available expr = hasType Int expr && case peel expr of
   Lit (LitInt _) -> true
+  Local ident level -> Set.member (Tuple ident level) available
+  _ -> false
+
+valueInput :: ExprType -> Set Binder -> NeutralExpr -> Boolean
+valueInput valTy available expr = hasType valTy expr && case peel expr of
+  Lit (LitInt _) -> valTy == Int
+  Lit (LitNumber _) -> valTy == Number
+  Lit (LitString _) -> valTy == String
+  Lit (LitBoolean _) -> valTy == Boolean
+  Lit (LitChar _) -> valTy == Char
   Local ident level -> Set.member (Tuple ident level) available
   _ -> false
 

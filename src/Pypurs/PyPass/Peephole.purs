@@ -118,21 +118,33 @@ simpBinary :: PyBinaryOp -> PyExpr -> PyExpr -> PyExpr
 simpBinary op a b = case op of
   PyEq -> case a, b of
     PyInt x, PyInt y -> PyBool (x == y)
+    PyBool x, PyBool y -> PyBool (x == y)
+    PyStr x, PyStr y -> PyBool (x == y)
     _, _ -> PyBinary op a b
   PyNeq -> case a, b of
     PyInt x, PyInt y -> PyBool (x /= y)
+    PyBool x, PyBool y -> PyBool (x /= y)
+    PyStr x, PyStr y -> PyBool (x /= y)
     _, _ -> PyBinary op a b
   PyLt -> case a, b of
     PyInt x, PyInt y -> PyBool (x < y)
+    PyBool x, PyBool y -> PyBool (x < y)
+    PyStr x, PyStr y -> PyBool (x < y)
     _, _ -> PyBinary op a b
   PyLte -> case a, b of
     PyInt x, PyInt y -> PyBool (x <= y)
+    PyBool x, PyBool y -> PyBool (x <= y)
+    PyStr x, PyStr y -> PyBool (x <= y)
     _, _ -> PyBinary op a b
   PyGt -> case a, b of
     PyInt x, PyInt y -> PyBool (x > y)
+    PyBool x, PyBool y -> PyBool (x > y)
+    PyStr x, PyStr y -> PyBool (x > y)
     _, _ -> PyBinary op a b
   PyGte -> case a, b of
     PyInt x, PyInt y -> PyBool (x >= y)
+    PyBool x, PyBool y -> PyBool (x >= y)
+    PyStr x, PyStr y -> PyBool (x >= y)
     _, _ -> PyBinary op a b
   PyOr -> case a, b of
     PyBinary PyLt x1 y1, PyBinary PyEq x2 y2 | eqAtom x1 x2 && eqAtom y1 y2 ->

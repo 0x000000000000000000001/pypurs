@@ -52,48 +52,83 @@ data CloneTree = CloneNode (Array (Tuple String CloneTree))
 tryOptimizeRecordLoop :: Array PyStmt -> Maybe (Array PyStmt)
 tryOptimizeRecordLoop body = case stripCont body of
   [ PyIf cond [ PyReturn (Just (PyVar (Qualified Nothing recId))) ] []
-  , PyAssign (PyTuple [ PyVar (Qualified Nothing kL), PyVar (Qualified Nothing rL) ])
-      (PyTuple [ kNext, recUpdate ])
+  , PyAssign (PyVar (Qualified Nothing rL)) recUpdate
   ]
-    | rL == recId && kL /= recId ->
-        let
-          recKey = identToString recId
-          recVar = PyVar (Qualified Nothing recId)
-        in
-          if mentionsVar recKey cond || mentionsVar recKey kNext then Nothing
-          else case extractUpdates recVar [] recUpdate of
-            Just { cloneTree, leaves }
-              | not (Array.null leaves) ->
-                  let
-                    mutPrefixes = mutatedPrefixes [] cloneTree
-                  in
-                    if all (\lu -> onlySafeFieldReads recKey mutPrefixes lu.expr) leaves then
-                      let
-                        cloneExpr = buildCloneExpr recVar cloneTree
-                        tempAssigns = Array.mapWithIndex
-                          (\i lu -> PyAssign (localVar (PyGenIdent ("_ru" <> show i))) lu.expr)
-                          leaves
-                        inPlaceWrites = Array.mapWithIndex
-                          ( \i lu -> PyAssign (pathExpr recVar lu.path)
-                              (localVar (PyGenIdent ("_ru" <> show i)))
-                          )
-                          leaves
-                        kAssign = PyAssign (localVar kL) kNext
-                        fastLoop = PyWhile (PyBool true)
-                          ( [ PyIf cond [ PyReturn (Just recVar) ] [] ]
-                              <> tempAssigns
-                              <> inPlaceWrites
-                              <> [ kAssign ]
-                          )
-                      in
-                        Just
-                          [ PyIf cond [ PyReturn (Just recVar) ] []
-                          , PyAssign recVar cloneExpr
-                          , fastLoop
-                          ]
-                    else Nothing
-            _ -> Nothing
+    | rL == recId -> buildOptimizedLoop cond recId recUpdate []
+  [ PyIf cond [ PyReturn (Just (PyVar (Qualified Nothing recId))) ] []
+  , PyAssign (PyTuple lhsSlots) (PyTuple rhsSlots)
+  ]
+    | Array.length lhsSlots == Array.length rhsSlots && Array.length lhsSlots >= 2 -> do
+        slots <- extractSlotPairs lhsSlots rhsSlots
+        { recUpdate, others } <- partitionRecSlot recId slots
+        buildOptimizedLoop cond recId recUpdate others
   _ -> Nothing
+
+extractSlotPairs :: Array PyExpr -> Array PyExpr -> Maybe (Array (Tuple PyIdent PyExpr))
+extractSlotPairs lhs rhs = do
+  ids <- foldl step (Just []) lhs
+  if Set.size (Set.fromFoldable (map identToString ids)) /= Array.length ids then Nothing
+  else Just (Array.zip ids rhs)
+  where
+  step mbAcc = case _ of
+    PyVar (Qualified Nothing id_) -> map (\acc -> Array.snoc acc id_) mbAcc
+    _ -> Nothing
+
+partitionRecSlot
+  :: PyIdent
+  -> Array (Tuple PyIdent PyExpr)
+  -> Maybe { recUpdate :: PyExpr, others :: Array (Tuple PyIdent PyExpr) }
+partitionRecSlot recId slots =
+  case Array.find (\(Tuple id_ _) -> id_ == recId) slots of
+    Nothing -> Nothing
+    Just (Tuple _ recUpdate) ->
+      Just { recUpdate, others: Array.filter (\(Tuple id_ _) -> id_ /= recId) slots }
+
+buildOptimizedLoop
+  :: PyExpr
+  -> PyIdent
+  -> PyExpr
+  -> Array (Tuple PyIdent PyExpr)
+  -> Maybe (Array PyStmt)
+buildOptimizedLoop cond recId recUpdate others = do
+  let recKey = identToString recId
+  let recVar = PyVar (Qualified Nothing recId)
+  { cloneTree, leaves } <- extractUpdates recVar [] recUpdate
+  let mutPrefixes = mutatedPrefixes [] cloneTree
+  if
+    Array.null leaves
+      || not (onlySafeFieldReads recKey mutPrefixes cond)
+      || not (all (\(Tuple _ e) -> onlySafeFieldReads recKey mutPrefixes e) others)
+      || not (all (\lu -> onlySafeFieldReads recKey mutPrefixes lu.expr) leaves) then Nothing
+  else
+    let
+      cloneExpr = buildCloneExpr recVar cloneTree
+      tempAssigns = Array.mapWithIndex
+        (\i lu -> PyAssign (localVar (PyGenIdent ("_ru" <> show i))) lu.expr)
+        leaves
+      otherAssigns = case others of
+        [] -> []
+        [ Tuple kL kNext ] -> [ PyAssign (localVar kL) kNext ]
+        ps ->
+          [ PyAssign
+              (PyTuple (map (\(Tuple kL _) -> localVar kL) ps))
+              (PyTuple (map (\(Tuple _ kNext) -> kNext) ps))
+          ]
+      inPlaceWrites = Array.mapWithIndex
+        (\i lu -> PyAssign (pathExpr recVar lu.path) (localVar (PyGenIdent ("_ru" <> show i))))
+        leaves
+      fastLoop = PyWhile (PyBool true)
+        ( [ PyIf cond [ PyReturn (Just recVar) ] [] ]
+            <> tempAssigns
+            <> otherAssigns
+            <> inPlaceWrites
+        )
+    in
+      Just
+        [ PyIf cond [ PyReturn (Just recVar) ] []
+        , PyAssign recVar cloneExpr
+        , fastLoop
+        ]
 
 -- | Extract nested `{**base, k: v, ...}` updates anchored strictly at `expectedBase`.
 extractUpdates

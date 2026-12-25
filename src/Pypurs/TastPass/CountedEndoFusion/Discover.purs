@@ -23,6 +23,7 @@ import Pypurs.TastPass.Common.NeutralExpr
   ( Binder
   , bounded
   , distinct
+  , exprTypeOf
   , hasType
   , integer
   , local
@@ -30,7 +31,7 @@ import Pypurs.TastPass.Common.NeutralExpr
   , require
   , signature
   )
-import Pypurs.TastPass.CountedEndoFusion.Emit (CountExpr(..), chain, mkMul, unary)
+import Pypurs.TastPass.CountedEndoFusion.Emit (CountExpr(..), chainOf, mkMul, unaryOf)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident, ModuleName, Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
@@ -46,14 +47,20 @@ import PureScript.Backend.Optimizer.Syntax
 
 type Context = { name :: ModuleName, originals :: Map Ident NeutralExpr }
 
-builderType :: ExprType
-builderType = Func [ Int, unary, Int ] Int
-
-privateBuilderType :: ExprType
-privateBuilderType = Func [ Int ] chain
+extractProducerValType :: NeutralExpr -> Maybe ExprType
+extractProducerValType expr = exprTypeOf expr >>= matchTy
+  where
+  matchTy = case _ of
+    ForAll _ inner -> matchTy inner
+    Func [ Int, Func [ a ] a1, a2 ] a3 | a == a1 && a == a2 && a == a3 -> Just a
+    Func [ Int ] (Func [ Func [ a ] a1, a2 ] a3) | a == a1 && a == a2 && a == a3 -> Just a
+    Func [ Int, Func [ a ] a1 ] (Func [ a2 ] a3) | a == a1 && a == a2 && a == a3 -> Just a
+    _ -> Nothing
 
 hasProducerType :: NeutralExpr -> Boolean
-hasProducerType e = hasType builderType e || hasType privateBuilderType e
+hasProducerType e = case extractProducerValType e of
+  Just _ -> true
+  Nothing -> false
 
 oneAbs :: NeutralExpr -> Maybe { binder :: Binder, body :: NeutralExpr }
 oneAbs expr = case peel expr of
@@ -159,7 +166,8 @@ matchSuccClosure nLvl accLvl rest = case oneAbs rest of
 
 proveNonRec :: Context -> Map Ident CountExpr -> NeutralExpr -> Maybe CountExpr
 proveNonRec ctx known expr = do
-  require (bounded Budget.compositionNodes expr && hasProducerType expr)
+  require (bounded Budget.compositionNodes expr)
+  valTy <- extractProducerValType expr
   outer <- oneAbs expr
   let nLvl = level outer.binder
   if isZeroLambda outer.body then pure (CConst 0)
@@ -168,24 +176,25 @@ proveNonRec ctx known expr = do
       Let _ rLvl rCall inner -> do
         lc <- depCount ctx known nLvl lCall
         rc <- depCount ctx known nLvl rCall
-        matchBinCompose nLvl lLvl rLvl lc rc inner
+        matchBinCompose valTy nLvl lLvl rLvl lc rc inner
       _ -> do
         lc <- depCount ctx known nLvl lCall
         if matchSuccClosure nLvl lLvl rest then
           pure (CAdd lc (CConst 1))
         else
-          matchSelfCompose nLvl lLvl lc rest
+          matchSelfCompose valTy nLvl lLvl lc rest
     _ -> depCount ctx known nLvl outer.body
 
-matchSelfCompose :: Level -> Level -> CountExpr -> NeutralExpr -> Maybe CountExpr
-matchSelfCompose nLvl cLvl lc inner = do
+matchSelfCompose :: ExprType -> Level -> Level -> CountExpr -> NeutralExpr -> Maybe CountExpr
+matchSelfCompose valTy nLvl cLvl lc inner = do
   fn <- oneAbs inner
   val <- oneAbs fn.body
   let
     fLvl = level fn.binder
     xLvl = level val.binder
   require (distinct [ nLvl, cLvl, fLvl, xLvl ])
-  require (hasType chain inner && hasType unary fn.body && hasType Int val.body)
+  require
+    (hasType (chainOf valTy) inner && hasType (unaryOf valTy) fn.body && hasType valTy val.body)
   c <- callArgs val.body
   require (local cLvl c.fn)
   case c.args of
@@ -205,15 +214,23 @@ depCount ctx known nLvl expr = do
   pure cnt
 
 matchBinCompose
-  :: Level -> Level -> Level -> CountExpr -> CountExpr -> NeutralExpr -> Maybe CountExpr
-matchBinCompose nLvl lLvl rLvl lc rc inner = do
+  :: ExprType
+  -> Level
+  -> Level
+  -> Level
+  -> CountExpr
+  -> CountExpr
+  -> NeutralExpr
+  -> Maybe CountExpr
+matchBinCompose valTy nLvl lLvl rLvl lc rc inner = do
   fn <- oneAbs inner
   val <- oneAbs fn.body
   let
     fLvl = level fn.binder
     xLvl = level val.binder
   require (distinct [ nLvl, lLvl, rLvl, fLvl, xLvl ])
-  require (hasType chain inner && hasType unary fn.body && hasType Int val.body)
+  require
+    (hasType (chainOf valTy) inner && hasType (unaryOf valTy) fn.body && hasType valTy val.body)
   c <- callArgs val.body
   require (local lLvl c.fn)
   case c.args of

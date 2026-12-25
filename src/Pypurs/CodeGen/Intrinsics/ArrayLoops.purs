@@ -21,7 +21,7 @@ import Data.Array.NonEmpty as NonEmptyArray
 import Data.Maybe (Maybe(..))
 import Data.Tuple (Tuple(..))
 import Pypurs.CodeGen.Convert.Env
-  ( CodegenEnv
+  ( CodegenEnv(..)
   , CodegenRefType(..)
   , freshName
   , genFresh
@@ -29,10 +29,18 @@ import Pypurs.CodeGen.Convert.Env
   , lookupPureWorker
   )
 import Pypurs.CodeGen.Intrinsics.String (bindIfComplex)
+import Pypurs.CodeGen.PrimOp (codegenPrimOp)
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyStmt(..), PyUnaryOp(..))
 import PureScript.Backend.Optimizer.Codegen.Tco (TcoExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (Ident)
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
+import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.Syntax
+  ( BackendOperator(..)
+  , BackendOperator2(..)
+  , BackendOperatorNum(..)
+  , BackendOperatorOrd(..)
+  , BackendSyntax(..)
+  , Level
+  )
 
 type Lowered = { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
 
@@ -288,18 +296,54 @@ emitCall2
   -> PyExpr
   -> PyExpr
   -> { preStmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
-emitCall2 env cb f arg1 arg2 = case lookupPureWorker env f of
-  Just { worker, arity: 2 } ->
-    { preStmts: [], expr: PyCall worker [ arg1, arg2 ], env }
-  _ ->
-    let
-      rf = cb.lowerExpr env f
-      Tuple fnv env1 = bindIfComplex "fn" rf.expr rf.env
-    in
-      { preStmts: rf.stmts <> fnv.stmts
-      , expr: PyCall (PyCall fnv.expr [ arg1 ]) [ arg2 ]
-      , env: env1
-      }
+emitCall2 env@(CodegenEnv e) cb f arg1 arg2 = case matchPurePrim2 f of
+  Just op2 ->
+    { preStmts: []
+    , expr: codegenPrimOp e.currentModule e.ctorMeta e.activeRegion (Op2 op2 arg1 arg2)
+    , env
+    }
+  Nothing -> case lookupPureWorker env f of
+    Just { worker, arity: 2 } ->
+      { preStmts: [], expr: PyCall worker [ arg1, arg2 ], env }
+    _ ->
+      let
+        rf = cb.lowerExpr env f
+        Tuple fnv env1 = bindIfComplex "fn" rf.expr rf.env
+      in
+        { preStmts: rf.stmts <> fnv.stmts
+        , expr: PyCall (PyCall fnv.expr [ arg1 ]) [ arg2 ]
+        , env: env1
+        }
+
+matchPurePrim2 :: TcoExpr -> Maybe BackendOperator2
+matchPurePrim2 = case _ of
+  TcoExpr _ (Typed _ inner) -> matchPurePrim2 inner
+  TcoExpr _ (Var (Qualified (Just (ModuleName mn)) (Ident fn))) -> case mn, fn of
+    "Data.Semiring", "intAdd" -> Just (OpIntNum OpAdd)
+    "Data.Semiring", "intMul" -> Just (OpIntNum OpMultiply)
+    "Data.Semiring", "numAdd" -> Just (OpNumberNum OpAdd)
+    "Data.Semiring", "numMul" -> Just (OpNumberNum OpMultiply)
+    "Data.Ring", "intSub" -> Just (OpIntNum OpSubtract)
+    "Data.Ring", "numSub" -> Just (OpNumberNum OpSubtract)
+    "Data.EuclideanRing", "intDiv" -> Just (OpIntNum OpDivide)
+    "Data.EuclideanRing", "intMod" -> Just (OpIntNum OpMod)
+    "Data.EuclideanRing", "numDiv" -> Just (OpNumberNum OpDivide)
+    "Data.Semigroup", "concatString" -> Just OpStringAppend
+    "Data.HeytingAlgebra", "boolConj" -> Just OpBooleanAnd
+    "Data.HeytingAlgebra", "boolDisj" -> Just OpBooleanOr
+    "Data.Eq", "eqIntImpl" -> Just (OpIntOrd OpEq)
+    "Data.Eq", "eqNumberImpl" -> Just (OpNumberOrd OpEq)
+    "Data.Eq", "eqStringImpl" -> Just (OpStringOrd OpEq)
+    "Data.Eq", "eqBooleanImpl" -> Just (OpBooleanOrd OpEq)
+    "Data.Eq", "eqCharImpl" -> Just (OpCharOrd OpEq)
+    "Data.Int.Bits", "and" -> Just OpIntBitAnd
+    "Data.Int.Bits", "or" -> Just OpIntBitOr
+    "Data.Int.Bits", "xor" -> Just OpIntBitXor
+    "Data.Int.Bits", "shl" -> Just OpIntBitShiftLeft
+    "Data.Int.Bits", "shr" -> Just OpIntBitShiftRight
+    "Data.Int.Bits", "zshr" -> Just OpIntBitZeroFillShiftRight
+    _, _ -> Nothing
+  _ -> Nothing
 
 mkListBuilder :: Array PyStmt -> PyIdent -> PyIdent -> PyStmt -> CodegenEnv -> Lowered
 mkListBuilder pre outId appId loopStmt env =

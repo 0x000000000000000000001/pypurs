@@ -2,11 +2,11 @@
 -- | emission for `Pypurs.TastPass.CountedEndoFusion`.
 module Pypurs.TastPass.CountedEndoFusion.Emit
   ( CountExpr(..)
-  , chain
+  , chainOf
   , makeGuard
   , maxSafeInput
   , mkMul
-  , unary
+  , unaryOf
   ) where
 
 import Prelude
@@ -38,11 +38,11 @@ data CountExpr
 
 derive instance Eq CountExpr
 
-unary :: ExprType
-unary = Func [ Int ] Int
+unaryOf :: ExprType -> ExprType
+unaryOf t = Func [ t ] t
 
-chain :: ExprType
-chain = Func [ unary, Int ] Int
+chainOf :: ExprType -> ExprType
+chainOf t = Func [ unaryOf t, t ] t
 
 mkMul :: CountExpr -> CountExpr -> CountExpr
 mkMul a b = if a == b then CSquare a else CMul a b
@@ -120,24 +120,27 @@ emitCount nextLvl nExpr = go nextLvl
           )
 
 makeGuard
-  :: Qualified Ident
+  :: ExprType
+  -> Qualified Ident
   -> Qualified Ident
   -> CountExpr
   -> Int
   -> NeutralExpr
   -> NeutralExpr
-makeGuard origProd worker countExpr maxN stepBody =
-  typed (Func [ Int, Int ] Int) $ NeutralExpr $ Abs
+makeGuard valTy origProd worker countExpr maxN stepBody =
+  typed (Func [ Int, valTy ] valTy) $ NeutralExpr $ Abs
     ( NEA.cons' (Tuple (Just (Ident "depth")) (Level 0))
         [ Tuple (Just (Ident "seed")) (Level 1) ]
     )
     body
   where
+  unaryTy = unaryOf valTy
+  chainTy = chainOf valTy
   depth = typed Int (NeutralExpr (Local (Just (Ident "depth")) (Level 0)))
-  seed = typed Int (NeutralExpr (Local (Just (Ident "seed")) (Level 1)))
+  seed = typed valTy (NeutralExpr (Local (Just (Ident "seed")) (Level 1)))
   Tuple nextLvl totalCount = emitCount 2 depth countExpr
   cbLvl = Level nextLvl
-  cbExpr = typed unary
+  cbExpr = typed unaryTy
     ( NeutralExpr
         ( Abs (NEA.singleton (Tuple (Just (Ident "x")) cbLvl))
             (rebindLevel (Level 1) cbLvl stepBody)
@@ -152,12 +155,12 @@ makeGuard origProd worker countExpr maxN stepBody =
             )
         )
     )
-  fastCall = typed Int
+  fastCall = typed valTy
     (NeutralExpr (App (NeutralExpr (Var worker)) (NEA.cons' totalCount [ seed ])))
-  step1 = typed chain (NeutralExpr (App (NeutralExpr (Var origProd)) (NEA.singleton depth)))
-  step2 = typed unary (NeutralExpr (App step1 (NEA.singleton cbExpr)))
-  fallback = typed Int (NeutralExpr (App step2 (NEA.singleton seed)))
-  body = typed Int (NeutralExpr (Branch (NEA.singleton (Pair inRange fastCall)) fallback))
+  step1 = typed chainTy (NeutralExpr (App (NeutralExpr (Var origProd)) (NEA.singleton depth)))
+  step2 = typed unaryTy (NeutralExpr (App step1 (NEA.singleton cbExpr)))
+  fallback = typed valTy (NeutralExpr (App step2 (NEA.singleton seed)))
+  body = typed valTy (NeutralExpr (Branch (NEA.singleton (Pair inRange fastCall)) fallback))
 
 rebindLevel :: Level -> Level -> NeutralExpr -> NeutralExpr
 rebindLevel old new (NeutralExpr syntax) = NeutralExpr case syntax of
