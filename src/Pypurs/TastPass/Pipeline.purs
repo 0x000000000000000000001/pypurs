@@ -1,0 +1,76 @@
+-- | Release-mode typed-AST (`BackendModule -> BackendModule`) optimization
+-- | pipeline for pypurs:
+-- | 1. `ThunkFusion`: fuses closed immediately forced thunk chains into TCO loops.
+-- | 2. `CountedEndoFusion`: fuses closed counted endomorphism chains into TCO loops.
+-- | 3. `StaticSpec` + `Simplify` fixpoint (same-module + cross-module static
+-- |    dictionaries, self-recursive specialization, CPS/HOF inlining, record &
+-- |    constructor deforestation, case-of-case).
+module Pypurs.TastPass.Pipeline
+  ( PipelineResult
+  , optimizeModule
+  ) where
+
+import Prelude
+
+import Data.Map (Map)
+import Data.Set (Set)
+import Data.Set as Set
+import Pypurs.Foreign.PureFfi (PureFfiMap)
+import Pypurs.TastPass.CountedEndoFusion as CountedEndoFusion
+import Pypurs.TastPass.GenericDeforest as GenericDeforest
+import Pypurs.TastPass.Simplify as Simplify
+import Pypurs.TastPass.Simplify.Rules (moduleNeedsPreSimplify)
+import Pypurs.TastPass.StaticSpec as StaticSpec
+import Pypurs.TastPass.StaticSpec.Support (StaticDicts, collectExportedStaticDicts)
+import Pypurs.TastPass.ThunkFusion as ThunkFusion
+import PureScript.Backend.Optimizer.Convert (BackendModule)
+import PureScript.Backend.Optimizer.CoreFn (Ident, Qualified)
+
+type PipelineResult =
+  { module_ :: BackendModule
+  , privateNames :: Set Ident
+  , exportedDicts :: StaticDicts
+  }
+
+optimizeModule
+  :: PureFfiMap -> Map (Qualified Ident) Int -> StaticDicts -> BackendModule -> PipelineResult
+optimizeModule pureFfi pureArities crossDicts mod0 =
+  let
+    r1 = ThunkFusion.optimize mod0
+    r2 = CountedEndoFusion.optimize r1.module_
+    mGen = GenericDeforest.optimize r2.module_
+    m2 =
+      if moduleNeedsPreSimplify pureFfi mGen then
+        Simplify.optimize pureFfi pureArities mGen
+      else mGen
+    r3 = runStaticFixpoint 6 pureFfi pureArities (StaticSpec.prepareCross m2.name crossDicts) m2
+      (Set.union r1.privateNames r2.privateNames)
+    exportedDicts = collectExportedStaticDicts r3.privateNames r3.module_
+  in
+    { module_: r3.module_
+    , privateNames: r3.privateNames
+    , exportedDicts
+    }
+
+runStaticFixpoint
+  :: Int
+  -> PureFfiMap
+  -> Map (Qualified Ident) Int
+  -> StaticSpec.PreparedCross
+  -> BackendModule
+  -> Set Ident
+  -> { module_ :: BackendModule, privateNames :: Set Ident }
+runStaticFixpoint remaining pureFfi pureArities prep mod privs
+  | remaining <= 0 = { module_: mod, privateNames: privs }
+  | otherwise =
+      let
+        specRes = StaticSpec.optimizePrepared prep mod
+        privs' = Set.union privs specRes.privateNames
+      in
+        if not specRes.changed then
+          { module_: specRes.module_, privateNames: privs' }
+        else
+          let
+            simplified = Simplify.optimize pureFfi pureArities specRes.module_
+          in
+            runStaticFixpoint (remaining - 1) pureFfi pureArities prep simplified privs'

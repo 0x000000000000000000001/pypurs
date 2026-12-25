@@ -35,6 +35,7 @@ import Pypurs.Build.ModuleCache as ModuleCache
 import Pypurs.Build.Parallel as Parallel
 import Pypurs.Build.Profile as Profile
 import Pypurs.CodeGen.Foreign (pyForeignSemantics)
+import Pypurs.Foreign.PureFfi (PureFfiMap)
 import Pypurs.Frontend.Path (joinPath)
 import Pypurs.Printer
   ( printBundleBlock
@@ -58,6 +59,8 @@ type GenerateConfig =
   , directives :: InlineDirectiveMap
   , directivesHash :: String
   , foreignMap :: Map ModuleName String
+  , pureFfiRules :: PureFfiMap
+  , pureFfiHash :: String
   , digests :: Map String String
   , cacheable :: Boolean
   , targetMains :: Array String

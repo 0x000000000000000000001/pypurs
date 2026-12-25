@@ -17,14 +17,14 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (all, foldr)
-import Data.Maybe (Maybe(..))
+import Data.Foldable (any, foldl, foldr)
+import Data.Maybe (Maybe(..), isJust)
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Pypurs.CodeGen.Convert.Env
   ( BlockMode
-  , CodegenEnv
-  , CodegenRef
+  , CodegenEnv(..)
+  , CodegenRef(..)
   , CodegenRefType(..)
   , FnConv(..)
   , ReturnMode(..)
@@ -38,11 +38,12 @@ import Pypurs.CodeGen.Convert.Env
   , pureMode
   )
 import Pypurs.CodeGen.Convert.Loops (tryEmitEffectLoop)
+import Pypurs.CodeGen.Convert.TailRecMatch (matchOneArgAbs, matchTailRecCore)
 import Pypurs.CodeGen.Intrinsics as Intrinsics
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyStmt(..))
 import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.Codegen.Tco (TcoExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (Ident, Literal(..), ModuleName, Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendSyntax(..), Level, Pair(..))
 
 type Lowered = { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
@@ -148,6 +149,12 @@ emitEffectStep emitBlock cb env rawEff mbIdent lvl =
               Tuple (loopStmts <> [ PyAssign (localVar (PyUserIdent bindId)) PyUnit ]) env1
       TcoExpr _ (EffectBind _ _ _ _) -> emitInlineEffectBlock emitBlock cb env eff mbIdent lvl
       TcoExpr _ (EffectDefer _) -> emitInlineEffectBlock emitBlock cb env eff mbIdent lvl
+      TcoExpr _ (Branch _ _) | not (hasAbs eff) ->
+        emitInlineEffectBlock emitBlock cb env eff mbIdent lvl
+      TcoExpr _ (Let _ stepLvl stepVal core)
+        | not (hasAbs eff)
+            || (isJust (matchOneArgAbs stepVal) && isJust (matchTailRecCore (Just stepLvl) core)) ->
+            emitInlineEffectBlock emitBlock cb env eff mbIdent lvl
       _ ->
         let
           r = lowerSingleEffect cb env eff
@@ -223,30 +230,79 @@ emitPrimEffectExpr cb env = case _ of
       , env: rVal.env
       }
 
-classifyFn :: TcoExpr -> Maybe FnConv
-classifyFn = case _ of
-  TcoExpr _ (Typed _ inner) -> classifyFn inner
+classifyFn :: CodegenEnv -> Maybe CodegenRef -> TcoExpr -> Maybe FnConv
+classifyFn env selfRef = case _ of
+  TcoExpr _ (Typed _ inner) -> classifyFn env selfRef inner
   TcoExpr _ (Abs args body) ->
     let
       n = NonEmptyArray.length args
+      eff = checkEffectBody env selfRef n body
     in
-      if isEffectBody body then Just (FnEffectDirect n)
+      if eff.allEffect && eff.hasRealEffect then Just (FnEffectDirect n)
       else if n >= 2 then Just (FnPureUncurried n)
       else Nothing
   _ -> Nothing
 
-isEffectBody :: TcoExpr -> Boolean
-isEffectBody = case _ of
-  TcoExpr _ (Typed _ inner) -> isEffectBody inner
-  TcoExpr _ (EffectBind _ _ _ _) -> true
-  TcoExpr _ (EffectPure _) -> true
-  TcoExpr _ (EffectDefer _) -> true
-  TcoExpr _ (PrimEffect _) -> true
-  TcoExpr _ (UncurriedEffectApp _ _) -> true
-  TcoExpr _ (Branch branches fallback) ->
-    all (\(Pair _ b) -> isEffectBody b) branches && isEffectBody fallback
-  TcoExpr _ (Let _ _ _ body) -> isEffectBody body
+type EffCheck = { allEffect :: Boolean, hasRealEffect :: Boolean }
+
+checkEffectBody :: CodegenEnv -> Maybe CodegenRef -> Int -> TcoExpr -> EffCheck
+checkEffectBody env@(CodegenEnv e) selfRef selfArity = go
+  where
+  yesReal = { allEffect: true, hasRealEffect: true }
+  yesSelf = { allEffect: true, hasRealEffect: false }
+  noEff = { allEffect: false, hasRealEffect: false }
+
+  combine a b =
+    { allEffect: a.allEffect && b.allEffect
+    , hasRealEffect: a.hasRealEffect || b.hasRealEffect
+    }
+
+  go = case _ of
+    TcoExpr _ (Typed _ inner) -> go inner
+    TcoExpr _ (EffectBind _ _ _ _) -> yesReal
+    TcoExpr _ (EffectPure _) -> yesReal
+    TcoExpr _ (EffectDefer _) -> yesReal
+    TcoExpr _ (PrimEffect _) -> yesReal
+    TcoExpr _ (UncurriedEffectApp _ _) -> yesReal
+    TcoExpr _ (Fail _) -> yesSelf
+    TcoExpr _ (Let _ _ _ body) -> go body
+    TcoExpr _ (LetRec _ _ body) -> go body
+    TcoExpr _ (Branch branches fallback) ->
+      foldl (\acc (Pair _ b) -> combine acc (go b)) (go fallback) branches
+    TcoExpr _ (App fn args) ->
+      let
+        argc = NonEmptyArray.length args
+      in
+        case lookupEffectWorker env fn of
+          Just { arity } | arity == argc -> yesReal
+          _
+            | isEffectLoopCall fn argc -> yesReal
+            | matchesSelfRef e.currentModule selfRef fn && argc == selfArity -> yesSelf
+            | otherwise -> noEff
+    _ -> noEff
+
+isEffectLoopCall :: TcoExpr -> Int -> Boolean
+isEffectLoopCall fn argc = case unwrapTyped fn of
+  TcoExpr _ (Var (Qualified (Just (ModuleName m)) (Ident f))) ->
+    ( m == "Control.Monad.ST.Internal" &&
+        ((f == "for" && argc == 3) || (f == "foreach" && argc == 2) || (f == "while" && argc == 2))
+    )
+      ||
+        ( m == "Effect" &&
+            ( (f == "forE" && argc == 3) || (f == "foreachE" && argc == 2)
+                || (f == "whileE" && argc == 2)
+                || (f == "untilE" && argc == 1)
+            )
+        )
   _ -> false
+
+matchesSelfRef :: ModuleName -> Maybe CodegenRef -> TcoExpr -> Boolean
+matchesSelfRef curMod mbRef fn = case mbRef, unwrapTyped fn of
+  Just (CodegenLocal mbId lvl), TcoExpr _ (Local rId rLvl) -> mbId == rId && lvl == rLvl
+  Just (CodegenTopLevel id_), TcoExpr _ (Var (Qualified (Just mn) rId)) -> mn == curMod && id_ ==
+    rId
+  Just (CodegenTopLevel id_), TcoExpr _ (Var (Qualified Nothing rId)) -> id_ == rId
+  _, _ -> false
 
 isLazyBinding :: ModuleName -> Array CodegenRef -> Tuple Ident TcoExpr -> Boolean
 isLazyBinding curMod group (Tuple id_ (TcoExpr _ expr)) = case expr of
@@ -264,3 +320,10 @@ isLazyBinding curMod group (Tuple id_ (TcoExpr _ expr)) = case expr of
 
 ensureNonEmpty :: Array PyStmt -> Array PyStmt
 ensureNonEmpty stmts = if Array.null stmts then [ PyPass ] else stmts
+
+hasAbs :: TcoExpr -> Boolean
+hasAbs (TcoExpr _ syn) = case syn of
+  Abs _ _ -> true
+  UncurriedAbs _ _ -> true
+  UncurriedEffectAbs _ _ -> true
+  other -> any hasAbs other

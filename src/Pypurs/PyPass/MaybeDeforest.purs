@@ -47,6 +47,25 @@ optStmts stmts0 = go 0 [] (map optStmt stmts0)
           | Just fused <- fuseMaybeMatch vId cond val rhs
           , not (usedInTail (identToString vId) (Array.drop (i + 2) arr)) ->
               go (i + 2) (Array.snoc acc (PyAssign lhs fused)) arr
+        Just
+          ( PyAssign (PyVar (Qualified Nothing vId))
+              (PyTernary cond (PyTuple [ PyInt 1, val ]) (PyTuple [ PyInt 0 ]))
+          ),
+        Just ifStmt@(PyIf _ _ _)
+          | not (usedInTail (identToString vId) (Array.drop (i + 2) arr))
+          , Just fusedIf <- fuseMaybeIfStmt vId cond val ifStmt ->
+              go (i + 2) (Array.snoc acc fusedIf) arr
+        Just
+          ( PyAssign (PyVar (Qualified Nothing vId))
+              (PyTernary cond (PyTuple [ PyInt 1, val ]) (PyTuple [ PyInt 0 ]))
+          ),
+        Just if1@(PyIf _ _ [])
+          | Just if2@(PyIf _ _ []) <- Array.index arr (i + 2)
+          , Just failS <- Array.index arr (i + 3)
+          , isFailStmt failS
+          , not (usedInTail (identToString vId) (Array.drop (i + 4) arr))
+          , Just fusedIf <- fuseMaybeFlatIfs vId cond val if1 if2 ->
+              go (i + 4) (Array.snoc acc fusedIf) arr
         Just s, _ -> go (i + 1) (Array.snoc acc s) arr
         Nothing, _ -> acc
 
@@ -149,6 +168,125 @@ replacePayload vId repl = go
 
 mentionsExpr :: String -> PyExpr -> Boolean
 mentionsExpr key e = countRawVar key e > 0
+
+-- | Fuse statement-level `if v[0] == 0: ... elif v[0] == 1: ... else: fail()`
+-- | (or swapped order / 2-arm `if v[0] == 1: ... else: ...`) directly onto `cond`.
+fuseMaybeIfStmt :: PyIdent -> PyExpr -> PyExpr -> PyStmt -> Maybe PyStmt
+fuseMaybeIfStmt vId cond val = case _ of
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 0))
+    nothingStmts
+    [ PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v2)) (PyInt 0)) (PyInt 1))
+        justStmts
+        [ failS ]
+    ]
+    | v1 == vId && v2 == vId && isFailStmt failS -> finishMaybeIf vId cond val nothingStmts
+        justStmts
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 1))
+    justStmts
+    [ PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v2)) (PyInt 0)) (PyInt 0))
+        nothingStmts
+        [ failS ]
+    ]
+    | v1 == vId && v2 == vId && isFailStmt failS -> finishMaybeIf vId cond val nothingStmts
+        justStmts
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 1))
+    justStmts
+    nothingStmts
+    | v1 == vId -> finishMaybeIf vId cond val nothingStmts justStmts
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 0))
+    nothingStmts
+    justStmts
+    | v1 == vId -> finishMaybeIf vId cond val nothingStmts justStmts
+  _ -> Nothing
+
+fuseMaybeFlatIfs :: PyIdent -> PyExpr -> PyExpr -> PyStmt -> PyStmt -> Maybe PyStmt
+fuseMaybeFlatIfs vId cond val s1 s2 = case s1, s2 of
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 0)) nothingStmts [],
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v2)) (PyInt 0)) (PyInt 1)) justStmts []
+    | v1 == vId && v2 == vId -> finishMaybeIf vId cond val nothingStmts justStmts
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v1)) (PyInt 0)) (PyInt 1)) justStmts [],
+  PyIf (PyBinary PyEq (PyIndex (PyVar (Qualified Nothing v2)) (PyInt 0)) (PyInt 0)) nothingStmts []
+    | v1 == vId && v2 == vId -> finishMaybeIf vId cond val nothingStmts justStmts
+  _, _ -> Nothing
+
+isFailStmt :: PyStmt -> Boolean
+isFailStmt = case _ of
+  PyExprStmt (PyRuntimeCall _ _) -> true
+  PyReturn (Just (PyRuntimeCall _ _)) -> true
+  PyAssign _ (PyRuntimeCall _ _) -> true
+  _ -> false
+
+finishMaybeIf :: PyIdent -> PyExpr -> PyExpr -> Array PyStmt -> Array PyStmt -> Maybe PyStmt
+finishMaybeIf vId cond val nothingStmts justStmts =
+  let
+    key = identToString vId
+  in
+    if usedInTail key nothingStmts then Nothing
+    else
+      let
+        rawCount = countRawStmts key justStmts
+        payloadCount = countPayloadStmts vId justStmts
+      in
+        if rawCount == 0 then
+          Just (PyIf cond justStmts nothingStmts)
+        else if rawCount == payloadCount then
+          let
+            justStmts' = Array.cons (PyAssign (PyVar (Qualified Nothing vId)) val)
+              (replacePayloadStmts vId (PyVar (Qualified Nothing vId)) justStmts)
+          in
+            Just (PyIf cond justStmts' nothingStmts)
+        else Nothing
+
+countRawStmts :: String -> Array PyStmt -> Int
+countRawStmts key = foldl (\a s -> a + goStmt s) 0
+  where
+  goStmt = case _ of
+    PyDef d -> countRawStmts key d.body
+    PyAssign l r -> countRawVar key l + countRawVar key r
+    PyReturn (Just e) -> countRawVar key e
+    PyExprStmt e -> countRawVar key e
+    PyIf c t f -> countRawVar key c + countRawStmts key t + countRawStmts key f
+    PyWhile c b -> countRawVar key c + countRawStmts key b
+    PyForRange _ lo hi b -> countRawVar key lo + countRawVar key hi + countRawStmts key b
+    PyForIn _ it b -> countRawVar key it + countRawStmts key b
+    PyRaise e -> countRawVar key e
+    _ -> 0
+
+countPayloadStmts :: PyIdent -> Array PyStmt -> Int
+countPayloadStmts vId = foldl (\a s -> a + goStmt s) 0
+  where
+  goStmt = case _ of
+    PyDef d -> countPayloadStmts vId d.body
+    PyAssign l r -> countPayloadUse vId l + countPayloadUse vId r
+    PyReturn (Just e) -> countPayloadUse vId e
+    PyExprStmt e -> countPayloadUse vId e
+    PyIf c t f -> countPayloadUse vId c + countPayloadStmts vId t + countPayloadStmts vId f
+    PyWhile c b -> countPayloadUse vId c + countPayloadStmts vId b
+    PyForRange _ lo hi b -> countPayloadUse vId lo + countPayloadUse vId hi + countPayloadStmts vId
+      b
+    PyForIn _ it b -> countPayloadUse vId it + countPayloadStmts vId b
+    PyRaise e -> countPayloadUse vId e
+    _ -> 0
+
+replacePayloadStmts :: PyIdent -> PyExpr -> Array PyStmt -> Array PyStmt
+replacePayloadStmts vId repl = map goStmt
+  where
+  goStmt = case _ of
+    PyDef d -> PyDef (d { body = replacePayloadStmts vId repl d.body })
+    PyAssign l r -> PyAssign (replacePayload vId repl l) (replacePayload vId repl r)
+    PyReturn (Just e) -> PyReturn (Just (replacePayload vId repl e))
+    PyExprStmt e -> PyExprStmt (replacePayload vId repl e)
+    PyIf c t f ->
+      PyIf (replacePayload vId repl c) (replacePayloadStmts vId repl t)
+        (replacePayloadStmts vId repl f)
+    PyWhile c b -> PyWhile (replacePayload vId repl c) (replacePayloadStmts vId repl b)
+    PyForRange v lo hi b ->
+      PyForRange v (replacePayload vId repl lo) (replacePayload vId repl hi)
+        (replacePayloadStmts vId repl b)
+    PyForIn v it b ->
+      PyForIn v (replacePayload vId repl it) (replacePayloadStmts vId repl b)
+    PyRaise e -> PyRaise (replacePayload vId repl e)
+    other -> other
 
 usedInTail :: String -> Array PyStmt -> Boolean
 usedInTail key = Array.any checkStmt

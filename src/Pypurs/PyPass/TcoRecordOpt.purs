@@ -14,10 +14,13 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Pypurs.PyAst (PyExpr(..), PyIdent(..), PyModule, PyStmt(..), identToString)
+import Pypurs.PyPass.TcoRecordOpt.NestedState (optimizeNestedState)
+import Pypurs.PyPass.TcoRecordOpt.WhileDict (optimizeWhileDicts)
 import PureScript.Backend.Optimizer.CoreFn (Qualified(..))
 
 optimizeModule :: PyModule -> PyModule
-optimizeModule mod = mod { decls = map optStmt mod.decls }
+optimizeModule mod =
+  mod { decls = optimizeNestedState (optimizeWhileDicts (map optStmt mod.decls)) }
 
 optStmt :: PyStmt -> PyStmt
 optStmt = case _ of

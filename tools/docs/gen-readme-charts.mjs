@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generate dark Neon DSO SVG bar charts for pypurs README.md.
-// All numbers come from the official polypurs M4 Pro baselines (148 Stable matched tests,
+// All numbers come from the official polypurs M4 Pro baselines (151 Stable matched tests,
 // b8x 2,711 modules, and 10 cold projects).
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -96,15 +96,15 @@ const CHARTS = [
   {
     id: 'bench-runtime',
     ariaLabel:
-      'Runtime comparison on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) across 148 Stable tests (lower is better)',
+      'Runtime comparison on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) across 151 Stable tests (lower is better)',
     unit: 'ms',
-    caption: '148 tests · CPython 3.13',
-    maxVal: 2400,
-    ticks: [0, 400, 800, 1200, 1600, 2000, 2400],
+    caption: '151 tests · CPython 3.13',
+    maxVal: 5000,
+    ticks: [0, 1000, 2000, 3000, 4000, 5000],
     rows: [
-      { label: 'Python FFI (imp.)', value: 899.76, bold: false },
-      { label: 'pypurs', value: 1376.97, bold: true },
-      { label: 'Python FFI (FP)', value: 2010.03, bold: false },
+      { label: 'Python FFI (imp.)', value: 1318.83, bold: false },
+      { label: 'pypurs', value: 1504.66, bold: true },
+      { label: 'Python FFI (FP)', value: 4786.13, bold: false },
     ],
   },
   {
@@ -113,13 +113,13 @@ const CHARTS = [
       'Runtime comparison ratio vs C (-O3) on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)',
     unit: 'x',
     title: 'Ratio /C',
-    caption: '148 tests · CPython 3.13',
-    maxVal: 350,
-    ticks: [0, 50, 100, 150, 200, 250, 300, 350],
+    caption: '151 tests · CPython 3.13',
+    maxVal: 200,
+    ticks: [0, 40, 80, 120, 160, 200],
     rows: [
-      { label: 'Python FFI (imp.)', value: 124.49, display: '124.49x', bold: false },
-      { label: 'pypurs', value: 190.52, display: '190.52x', bold: true },
-      { label: 'Python FFI (FP)', value: 278.12, display: '278.12x', bold: false },
+      { label: 'Python FFI (imp.)', value: 52.68, display: '52.68x', bold: false },
+      { label: 'pypurs', value: 60.1, display: '60.10x', bold: true },
+      { label: 'Python FFI (FP)', value: 191.18, display: '191.18x', bold: false },
     ],
   },
   {
@@ -128,15 +128,15 @@ const CHARTS = [
       'Runtime comparison ratio vs purs JS on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)',
     unit: 'x',
     title: 'Ratio /JS',
-    caption: '148 tests · CPython 3.13',
+    caption: '151 tests · CPython 3.13',
     refValue: 1,
     refLabel: '1× JS',
-    maxVal: 12,
-    ticks: [0, 2, 4, 6, 8, 10, 12],
+    maxVal: 16,
+    ticks: [0, 4, 8, 12, 16],
     rows: [
-      { label: 'Python FFI (imp.)', value: 3.99, display: '3.99x', bold: false },
-      { label: 'pypurs', value: 6.11, display: '6.11x', bold: true },
-      { label: 'Python FFI (FP)', value: 8.91, display: '8.91x', bold: false },
+      { label: 'Python FFI (imp.)', value: 3.87, display: '3.87x', bold: false },
+      { label: 'pypurs', value: 4.42, display: '4.42x', bold: true },
+      { label: 'Python FFI (FP)', value: 14.05, display: '14.05x', bold: false },
     ],
   },
   {
@@ -150,9 +150,9 @@ const CHARTS = [
     plotLeft: 214,
     rows: [
       { label: 'PS → IR, mu', value: 2.68, bold: false },
-      { label: 'PS → Python, pypurs --dev', value: 4.9, bold: true },
+      { label: 'PS → Python, pypurs --dev', value: 3.37, bold: true },
+      { label: 'PS → Python, pypurs', value: 8.12, bold: true },
       { label: 'PS → JS, iris', value: 9.79, bold: false },
-      { label: 'PS → Python, pypurs', value: 10.79, bold: true },
       { label: 'PS → JS, purs', value: 48.21, bold: false },
     ],
   },
@@ -170,9 +170,9 @@ const CHARTS = [
     plotLeft: 214,
     rows: [
       { label: 'PS → IR, mu', value: 0.06, display: '0.06x', bold: false },
-      { label: 'PS → Python, pypurs --dev', value: 0.1, display: '0.10x', bold: true },
+      { label: 'PS → Python, pypurs --dev', value: 0.07, display: '0.070x', bold: true },
+      { label: 'PS → Python, pypurs', value: 0.17, display: '0.17x', bold: true },
       { label: 'PS → JS, iris', value: 0.2, display: '0.20x', bold: false },
-      { label: 'PS → Python, pypurs', value: 0.22, display: '0.22x', bold: true },
       { label: 'PS → JS, purs', value: 1.0, display: '1.00x', bold: false },
     ],
   },
@@ -188,8 +188,8 @@ const CHARTS = [
     plotLeft: 214,
     rows: [
       { label: 'PS → IR, mu', value: 0.35, bold: false },
-      { label: 'PS → Python, pypurs --dev', value: 0.41, bold: true },
-      { label: 'PS → Python, pypurs', value: 3.8, bold: true },
+      { label: 'PS → Python, pypurs --dev', value: 0.39, bold: true },
+      { label: 'PS → Python, pypurs', value: 3.95, bold: true },
       { label: 'PS → JS, iris', value: 7.07, bold: false },
       { label: 'PS → JS, purs', value: 22.29, bold: false },
     ],
@@ -200,16 +200,16 @@ const CHARTS = [
       'Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)',
     unit: 'x',
     title: 'Ratio /JS',
-    caption: '2,711 mod. · 3 inc total',
     refValue: 1,
     refLabel: '1× JS',
     maxVal: 1.2,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2],
+    caption: '2,711 mod. · 3 inc total',
     plotLeft: 214,
     rows: [
       { label: 'PS → IR, mu', value: 0.016, display: '0.016x', bold: false },
-      { label: 'PS → Python, pypurs --dev', value: 0.018, display: '0.018x', bold: true },
-      { label: 'PS → Python, pypurs', value: 0.17, display: '0.17x', bold: true },
+      { label: 'PS → Python, pypurs --dev', value: 0.017, display: '0.017x', bold: true },
+      { label: 'PS → Python, pypurs', value: 0.18, display: '0.18x', bold: true },
       { label: 'PS → JS, iris', value: 0.32, display: '0.32x', bold: false },
       { label: 'PS → JS, purs', value: 1.0, display: '1.00x', bold: false },
     ],
@@ -223,9 +223,9 @@ const CHARTS = [
     maxVal: 80,
     ticks: [0, 20, 40, 60, 80],
     rows: [
-      { label: 'pypurs Rust --dev', value: 9.64, bold: true },
-      { label: 'pypurs Rust host', value: 14.5, bold: true },
-      { label: 'pypurs JS host', value: 67.7, bold: false },
+      { label: 'pypurs Rust --dev', value: 6.57, bold: true },
+      { label: 'pypurs Rust host', value: 10.9, bold: true },
+      { label: 'pypurs JS host', value: 73.14, bold: false },
     ],
   },
   {
@@ -240,8 +240,8 @@ const CHARTS = [
     maxVal: 1.2,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2],
     rows: [
-      { label: 'pypurs Rust --dev', value: 0.14, display: '0.14x', bold: true },
-      { label: 'pypurs Rust host', value: 0.21, display: '0.21x', bold: true },
+      { label: 'pypurs Rust --dev', value: 0.09, display: '0.090x', bold: true },
+      { label: 'pypurs Rust host', value: 0.15, display: '0.15x', bold: true },
       { label: 'pypurs JS host', value: 1.0, display: '1.00x', bold: false },
     ],
   },

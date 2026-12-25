@@ -1,10 +1,14 @@
 -- | General ASCII-fast-path / UTF-16-exact string intrinsics for Data.String.CodeUnits.
 module Pypurs.CodeGen.Intrinsics.String
   ( StringCallbacks
+  , matchStringPure
   , emitAsciiFast1
   , emitCharAt
   , emitTakeDrop
   , emitSlice
+  , emitCpTakeDrop
+  , emitCpCodePointAt
+  , emitCpSplitAt
   , bindIfComplex
   , lookupMaybeTag
   , modVar
@@ -22,6 +26,58 @@ import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified
 
 type StringCallbacks =
   CodegenEnv -> TcoExpr -> { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
+
+matchStringPure
+  :: CodegenEnv
+  -> StringCallbacks
+  -> String
+  -> String
+  -> Array TcoExpr
+  -> Maybe { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
+matchStringPure env lowerExpr modName fnName args = case modName, fnName, args of
+  "Data.String.CodeUnits", "singleton", [ c ] -> Just (lowerExpr env c)
+  "Data.String.CodeUnits", "length", [ s ] ->
+    Just (emitAsciiFast1 env lowerExpr s "s" (\sv -> PyCall (PyRaw "len") [ sv ]) modName fnName)
+  "Data.String.CodeUnits", "charAt", [ i, s ] -> Just (emitCharAt env lowerExpr i s)
+  "Data.String.CodeUnits", "take", [ n, s ] -> Just (emitTakeDrop env lowerExpr true n s)
+  "Data.String.CodeUnits", "drop", [ n, s ] -> Just (emitTakeDrop env lowerExpr false n s)
+  "Data.String.CodeUnits", "slice", [ b, e_, s ] -> Just (emitSlice env lowerExpr b e_ s)
+  "Data.String.CodePoints", "length", [ s ] ->
+    Just (let rs = lowerExpr env s in rs { expr = PyCall (PyRaw "len") [ rs.expr ] })
+  "Data.String.CodePoints", "singleton", [ cp ] ->
+    Just (let rc = lowerExpr env cp in rc { expr = PyCall (PyRaw "chr") [ rc.expr ] })
+  "Data.String.CodePoints", "take", [ n, s ] -> Just (emitCpTakeDrop env lowerExpr true n s)
+  "Data.String.CodePoints", "drop", [ n, s ] -> Just (emitCpTakeDrop env lowerExpr false n s)
+  "Data.String.CodePoints", "codePointAt", [ i, s ] -> Just (emitCpCodePointAt env lowerExpr i s)
+  "Data.String.CodePoints", "splitAt", [ i, s ] -> Just (emitCpSplitAt env lowerExpr i s)
+  "Data.String.CodePoints", "toCodePointArray", [ s ] ->
+    Just
+      ( let
+          rs = lowerExpr env s
+        in
+          rs { expr = PyCall (PyRaw "list") [ PyCall (PyRaw "map") [ PyRaw "ord", rs.expr ] ] }
+      )
+  "Data.String.CodePoints", "fromCodePointArray", [ cps ] ->
+    Just
+      ( let
+          rc = lowerExpr env cps
+        in
+          rc
+            { expr = PyCall (PyAttr (PyStr "") "join")
+                [ PyCall (PyRaw "map") [ PyRaw "chr", rc.expr ] ]
+            }
+      )
+  "Data.String.Common", "joinWith", [ sep, xs ] ->
+    let
+      rs = lowerExpr env sep
+      rx = lowerExpr rs.env xs
+    in
+      Just
+        { stmts: rs.stmts <> rx.stmts
+        , expr: PyCall (PyAttr rs.expr "join") [ rx.expr ]
+        , env: rx.env
+        }
+  _, _, _ -> Nothing
 
 emitAsciiFast1
   :: CodegenEnv
@@ -127,6 +183,78 @@ lookupMaybeTag (CodegenEnv e) ctorName defTag =
   case Map.lookup (Qualified (Just (ModuleName "Data.Maybe")) (Ident ctorName)) e.ctorMeta of
     Just info -> info.tag
     Nothing -> defTag
+
+emitCpTakeDrop
+  :: CodegenEnv
+  -> StringCallbacks
+  -> Boolean
+  -> TcoExpr
+  -> TcoExpr
+  -> { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
+emitCpTakeDrop env lowerExpr isTake nE sE =
+  let
+    rn = lowerExpr env nE
+    rs = lowerExpr rn.env sE
+    Tuple nv env1 = bindIfComplex "n" rn.expr rs.env
+    Tuple sv env2 = bindIfComplex "s" rs.expr env1
+    sliceExpr =
+      if isTake then
+        PyTernary (PyBinary PyLte nv.expr (PyInt 0)) (PyStr "")
+          (PyIndex sv.expr (PyCall (PyRaw "slice") [ PyNone, nv.expr ]))
+      else
+        PyTernary (PyBinary PyLte nv.expr (PyInt 0)) sv.expr
+          (PyIndex sv.expr (PyCall (PyRaw "slice") [ nv.expr, PyNone ]))
+  in
+    { stmts: rn.stmts <> rs.stmts <> nv.stmts <> sv.stmts
+    , expr: sliceExpr
+    , env: env2
+    }
+
+emitCpCodePointAt
+  :: CodegenEnv
+  -> StringCallbacks
+  -> TcoExpr
+  -> TcoExpr
+  -> { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
+emitCpCodePointAt env lowerExpr iE sE =
+  let
+    ri = lowerExpr env iE
+    rs = lowerExpr ri.env sE
+    Tuple iv env1 = bindIfComplex "i" ri.expr rs.env
+    Tuple sv env2 = bindIfComplex "s" rs.expr env1
+    inBounds = PyBinary PyAnd (PyBinary PyLte (PyInt 0) iv.expr)
+      (PyBinary PyLt iv.expr (PyCall (PyRaw "len") [ sv.expr ]))
+    justTag = lookupMaybeTag env2 "Just" 1
+    nothingTag = lookupMaybeTag env2 "Nothing" 0
+    cpVal = PyCall (PyRaw "ord") [ PyIndex sv.expr iv.expr ]
+  in
+    { stmts: ri.stmts <> rs.stmts <> iv.stmts <> sv.stmts
+    , expr: PyTernary inBounds (PyTuple [ PyInt justTag, cpVal ]) (PyTuple [ PyInt nothingTag ])
+    , env: env2
+    }
+
+emitCpSplitAt
+  :: CodegenEnv
+  -> StringCallbacks
+  -> TcoExpr
+  -> TcoExpr
+  -> { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
+emitCpSplitAt env lowerExpr iE sE =
+  let
+    ri = lowerExpr env iE
+    rs = lowerExpr ri.env sE
+    Tuple iv env1 = bindIfComplex "i" ri.expr rs.env
+    Tuple sv env2 = bindIfComplex "s" rs.expr env1
+    leZero = PyBinary PyLte iv.expr (PyInt 0)
+    beforeE = PyTernary leZero (PyStr "")
+      (PyIndex sv.expr (PyCall (PyRaw "slice") [ PyNone, iv.expr ]))
+    afterE = PyTernary leZero sv.expr
+      (PyIndex sv.expr (PyCall (PyRaw "slice") [ iv.expr, PyNone ]))
+  in
+    { stmts: ri.stmts <> rs.stmts <> iv.stmts <> sv.stmts
+    , expr: PyDict [ Tuple "before" beforeE, Tuple "after" afterE ]
+    , env: env2
+    }
 
 modVar :: CodegenEnv -> String -> String -> PyExpr
 modVar (CodegenEnv e) modName fnName =

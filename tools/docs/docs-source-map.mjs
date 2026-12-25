@@ -54,7 +54,14 @@ const layers = [
     namespace: '`Pypurs.Foreign.*`',
     match: /^Pypurs\.Foreign(\.|$)/,
     description:
-      'Idiomatic Python FFI scanning, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution.',
+      'Idiomatic Python FFI scanning, pure FFI shim analysis, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution.',
+  },
+  {
+    title: 'TAST Optimization Passes',
+    namespace: '`Pypurs.TastPass.*`',
+    match: /^Pypurs\.TastPass(\.|$)/,
+    description:
+      'Release-mode typed-AST (`BackendModule -> BackendModule`) optimization pipeline: ThunkFusion, CountedEndoFusion, GenericDeforest, cross-module StaticSpec, and Simplify.',
   },
   {
     title: 'Code Generation',

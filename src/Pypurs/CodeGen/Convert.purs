@@ -15,6 +15,7 @@ import Data.Maybe (Maybe(..), maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..), fst, uncurry)
+import Pypurs.CodeGen.ClosedRegion (RegionPlan, emptyRegionPlan, planClosedRegions)
 import Pypurs.CodeGen.Convert.Bindings (emitTopClassified, emitTopLazy)
 import Pypurs.CodeGen.Convert.Env
   ( CodegenEnv(..)
@@ -70,8 +71,10 @@ codegenModule
   -> CodegenResult
 codegenModule options prevCtors prevArities mbFfiInfo modRaw =
   let
-    mod = modRaw { bindings = map normalizeGroup modRaw.bindings }
-    ctorMeta = Map.union (extractModuleCtors mod) prevCtors
+    ctorMeta = Map.union (extractModuleCtors modRaw) prevCtors
+    regPlan = if options.devMode then emptyRegionPlan modRaw else planClosedRegions ctorMeta modRaw
+    options' = options { privateNames = Set.union options.privateNames regPlan.regionGroupIds }
+    mod = regPlan.module_ { bindings = map normalizeGroup regPlan.module_.bindings }
     foreignIdents = Map.keys mod.foreign
     topLevelBound =
       foldl
@@ -83,24 +86,31 @@ codegenModule options prevCtors prevArities mbFfiInfo modRaw =
       , currentModule: mod.name
       , foreignIdents
       , ctorMeta
+      , activeRegion: Map.empty
       , globalConvs: prevArities
       , localConvs: Map.empty
       , names: Map.empty
-      , options
+      , options: options'
       }
     dataTypes = Map.toUnfoldable mod.dataTypes :: Array (Tuple ProperName DataTypeMeta)
     ctors = Array.concatMap (uncurry codegenCtorClasses) dataTypes
     foreignBuilt = buildForeignDecls mod.name mbFfiInfo (Map.toUnfoldable mod.foreign) env0
-    built = foldl stepTopGroup foreignBuilt mod.bindings
+    built = foldl (stepTopGroup regPlan) foreignBuilt mod.bindings
   in
-    assembleModule options mod dataTypes foreignIdents ctors built
+    assembleModule options' mod dataTypes foreignIdents ctors built
 
-stepTopGroup :: TopGroupResult -> BackendBindingGroup Ident NeutralExpr -> TopGroupResult
-stepTopGroup acc grp =
+stepTopGroup
+  :: RegionPlan -> TopGroupResult -> BackendBindingGroup Ident NeutralExpr -> TopGroupResult
+stepTopGroup plan acc grp =
   let
-    res = codegenTopLevelBindingGroup acc.env grp
+    isRegGrp = Array.any (\(Tuple id_ _) -> Set.member id_ plan.regionGroupIds) grp.bindings
+    CodegenEnv e0 = acc.env
+    envIn = if isRegGrp then CodegenEnv (e0 { activeRegion = plan.regionCtors }) else acc.env
+    res = codegenTopLevelBindingGroup envIn grp
+    CodegenEnv e1 = res.env
+    envOut = if isRegGrp then CodegenEnv (e1 { activeRegion = Map.empty }) else res.env
   in
-    { env: res.env
+    { env: envOut
     , stmts: acc.stmts <> res.stmts
     , workers: acc.workers <> res.workers
     , arities: Map.union res.arities acc.arities
@@ -254,7 +264,11 @@ codegenTopRecNonTco env curMod rawBindings bindings'' =
     group = map (CodegenTopLevel <<< fst) rawBindings
     part = NonEmptyArray.partition (isLazyBinding curMod group) bindings''
     envLazy = foldr (lazyTopLevel <<< fst) env part.no
-    classified = map (\(Tuple id_ ex) -> { ident: id_, expr: ex, conv: classifyFn ex }) part.yes
+    classified = map
+      ( \(Tuple id_ ex) ->
+          { ident: id_, expr: ex, conv: classifyFn envLazy (Just (CodegenTopLevel id_)) ex }
+      )
+      part.yes
     envReg = foldl
       (\acc c -> maybe acc (\conv -> registerTopWorker c.ident conv acc) c.conv)
       envLazy
@@ -298,7 +312,7 @@ codegenTopSingle :: ModuleName -> TopGroupResult -> Tuple Ident NeutralExpr -> T
 codegenTopSingle curMod acc (Tuple ident expr) =
   let
     tcoExpr = Tco.analyze [] expr
-    conv = classifyFn tcoExpr
+    conv = classifyFn acc.env Nothing tcoExpr
     r = emitTopClassified acc.env ident tcoExpr conv
     env' = maybe r.env (\c -> registerTopWorker ident c r.env) conv
     workers' = maybe acc.workers (\c -> Array.snoc acc.workers (workerIdentFor ident c)) conv

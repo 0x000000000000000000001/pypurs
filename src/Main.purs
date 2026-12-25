@@ -35,6 +35,7 @@ import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.Parallel as Parallel
 import Pypurs.Build.Profile as Profile
 import Pypurs.Build.StubCache as StubCache
+import Pypurs.Foreign.PureFfi (extractPureFfiRules, hashPureFfiRules)
 import Pypurs.Foreign.PyFiles (resolveForeignPy)
 import Pypurs.Frontend.Compile
   ( FrontendConfig
@@ -126,6 +127,8 @@ compile profile options = do
     selectedArr = Array.fromFoldable selectedModules
     directives = loadDefaultDirectives
     directivesHash = Bin.sha256Utf8 defaultDirectives
+    pureFfiRules = extractPureFfiRules foreignMap
+    pureFfiHash = hashPureFfiRules pureFfiRules
   ffiWarnings <- liftEffect $ FfiDiag.checkForeignModules foreignMap selectedArr
   projCensor <- liftEffect $ FfiDiag.readProjectCensorCodes "."
   FfiDiag.reportWarnings
@@ -141,6 +144,8 @@ compile profile options = do
     , directives
     , directivesHash
     , foreignMap
+    , pureFfiRules
+    , pureFfiHash
     , digests: loaded.digests
     , cacheable: loaded.cacheable
     , targetMains

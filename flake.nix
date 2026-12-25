@@ -21,7 +21,7 @@
     };
 
     pbo = {
-      url = "github:0x000000000000000000001/purescript-backend-optimizer/a9956e7987bdddc73ec11586b6e8ceca64e4f273";
+      url = "github:0x000000000000000000001/purescript-backend-optimizer/6ee70da21267e3ee10446e71b7c971bab62278dd";
       flake = false;
     };
 

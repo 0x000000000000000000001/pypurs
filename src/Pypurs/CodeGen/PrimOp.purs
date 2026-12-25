@@ -7,12 +7,13 @@ module Pypurs.CodeGen.PrimOp
 import Prelude
 
 import Data.Int.Bits ((.&.))
+import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Pypurs.CodeGen.Convert.Env (CtorMetaMap)
+import Pypurs.CodeGen.Convert.Env (CtorMetaMap, RegionCtor(..))
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyUnaryOp(..))
 import Pypurs.RuntimeNames as RN
-import PureScript.Backend.Optimizer.CoreFn (ModuleName, Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ident, ModuleName, Qualified(..))
 import PureScript.Backend.Optimizer.Syntax
   ( BackendOperator(..)
   , BackendOperator1(..)
@@ -70,13 +71,24 @@ smallAbsBound = case _ of
     if ba <= 2000000 && bb <= 2000000 then Just (ba + bb) else Nothing
   _ -> Nothing
 
-codegenPrimOp :: ModuleName -> CtorMetaMap -> BackendOperator PyExpr -> PyExpr
-codegenPrimOp currentMod ctorMeta = case _ of
-  Op1 op a -> codegenOp1 currentMod ctorMeta op a
+codegenPrimOp
+  :: ModuleName
+  -> CtorMetaMap
+  -> Map (Qualified Ident) RegionCtor
+  -> BackendOperator PyExpr
+  -> PyExpr
+codegenPrimOp currentMod ctorMeta activeRegion = case _ of
+  Op1 op a -> codegenOp1 currentMod ctorMeta activeRegion op a
   Op2 op a b -> codegenOp2 op a b
 
-codegenOp1 :: ModuleName -> CtorMetaMap -> BackendOperator1 -> PyExpr -> PyExpr
-codegenOp1 currentMod ctorMeta op a = case op of
+codegenOp1
+  :: ModuleName
+  -> CtorMetaMap
+  -> Map (Qualified Ident) RegionCtor
+  -> BackendOperator1
+  -> PyExpr
+  -> PyExpr
+codegenOp1 currentMod ctorMeta activeRegion op a = case op of
   OpBooleanNot -> PyUnary PyNot a
   OpIntBitNot -> PyUnary PyBitNot a
   OpIntNegate -> inlineI32 (PyUnary PyNeg (stripI32 a))
@@ -88,11 +100,16 @@ codegenOp1 currentMod ctorMeta op a = case op of
         Nothing -> Qualified (Just currentMod) ctorIdent
         Just mn -> Qualified (Just mn) ctorIdent
     in
-      case Map.lookup fullQual ctorMeta of
-        Just info ->
-          if info.size == 1 then PyBool true
-          else PyBinary PyEq (PyIndex a (PyInt 0)) (PyInt info.tag)
-        Nothing -> PyBool false
+      case Map.lookup fullQual activeRegion of
+        Just (RegionEnum tag) -> PyBinary PyEq a (PyInt tag)
+        Just RegionNullary -> PyBinary PyIs a PyNone
+        Just RegionData -> PyBinary PyIsNot a PyNone
+        Nothing -> case Map.lookup fullQual ctorMeta of
+          Just info ->
+            if info.size == 1 then PyBool true
+            else if info.isEnum then PyBinary PyEq a (PyInt info.tag)
+            else PyBinary PyEq (PyIndex a (PyInt 0)) (PyInt info.tag)
+          Nothing -> PyBool false
 
 codegenOp2 :: BackendOperator2 -> PyExpr -> PyExpr -> PyExpr
 codegenOp2 op a b = case op of

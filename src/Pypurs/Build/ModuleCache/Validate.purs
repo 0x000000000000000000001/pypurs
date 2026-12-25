@@ -3,9 +3,13 @@ module Pypurs.Build.ModuleCache.Validate
   ( validateMetaReads
   , awaitUnavailable
   , collectReadImpls
+  , collectReadDicts
   , collectReadDirectives
   , collectExternalOwners
+  , collectExternalVars
+  , collectSingleDictExternalVars
   , ctorOwnerKey
+  , dictOwnerKey
   , pubOwnerKey
   ) where
 
@@ -24,8 +28,15 @@ import Effect (Effect)
 import Effect.Ref as Ref
 import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CacheWire (CachedMeta, ReadDirective, ReadImpl)
+import Pypurs.TastPass.StaticSpec.Support (StaticDict)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
-import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..), ReExport(..))
+import PureScript.Backend.Optimizer.CoreFn
+  ( Ident(..)
+  , ModuleName(..)
+  , Prop(..)
+  , Qualified(..)
+  , ReExport(..)
+  )
 import PureScript.Backend.Optimizer.Observation as Observation
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax
@@ -37,6 +48,9 @@ import PureScript.Backend.Optimizer.Syntax
 
 ctorOwnerKey :: String -> String
 ctorOwnerKey owner = "$ctor:" <> owner
+
+dictOwnerKey :: String -> String
+dictOwnerKey owner = "$dict:" <> owner
 
 pubOwnerKey :: String -> String
 pubOwnerKey owner = "$pub:" <> owner
@@ -58,14 +72,22 @@ validateMetaReads live view isEarlier meta = do
   implsOk <- foldM checkImpl true meta.readImpls
   if not implsOk || not (all checkDir meta.readDirectives) then pure false
   else do
-    aritiesOk <- foldM checkArity true meta.readArities
-    if not aritiesOk then pure false
-    else foldM checkCtor true meta.readCtors
+    dictsOk <- foldM checkDict true meta.readDicts
+    if not dictsOk then pure false
+    else do
+      aritiesOk <- foldM checkArity true meta.readArities
+      if not aritiesOk then pure false
+      else foldM checkCtor true meta.readCtors
   where
   checkImpl false _ = pure false
   checkImpl true ri
     | isEarlier ri.owner = (_ == ri.expectedHash) <$> Bin.lookupImplHash live ri.owner ri.ident
     | otherwise = pure (ri.expectedHash == "")
+  checkDict false _ = pure false
+  checkDict true rd
+    | isEarlier rd.owner =
+        (_ == rd.expectedHash) <$> Bin.lookupImplHash live (dictOwnerKey rd.owner) rd.ident
+    | otherwise = pure (rd.expectedHash == "")
   checkDir rd =
     view.directive (Qualified (Just (ModuleName rd.owner)) (Ident rd.ident)) == rd.expected
   checkArity false _ = pure false
@@ -78,6 +100,17 @@ validateMetaReads live view isEarlier meta = do
     | isEarlier rc.owner =
         (_ == rc.expectedHash) <$> Bin.lookupImplHash live (ctorOwnerKey rc.owner) ""
     | otherwise = pure (rc.expectedHash == "")
+
+collectReadDicts :: Bin.LiveState -> Array (Qualified Ident) -> Effect (Array ReadImpl)
+collectReadDicts live targets = go targets []
+  where
+  go remaining acc = case Array.uncons remaining of
+    Nothing -> pure acc
+    Just { head: Qualified mbMod (Ident ident), tail } -> case mbMod of
+      Nothing -> go tail acc
+      Just (ModuleName owner) -> do
+        h <- Bin.lookupImplHash live (dictOwnerKey owner) ident
+        go tail (Array.snoc acc { owner, ident, expectedHash: h })
 
 -- | Snapshot hashes for all cross-module implementations read during PBO optimization.
 collectReadImpls
@@ -127,3 +160,23 @@ collectExternalOwners selfMod mod =
     PrimOp (Op1 (OpIsTag qi) target) ->
       collectExpr (addQual s qi) target
     other -> foldl collectExpr s other
+
+collectExternalVars :: ModuleName -> BackendModule -> Set (Qualified Ident)
+collectExternalVars selfMod mod =
+  foldl (\s grp -> foldl (\s2 (Tuple _ ex) -> collectVarsInExpr selfMod s2 ex) s grp.bindings)
+    Set.empty
+    mod.bindings
+
+collectSingleDictExternalVars :: ModuleName -> StaticDict -> Set (Qualified Ident)
+collectSingleDictExternalVars selfMod dict =
+  let
+    s1 = foldl (\s f -> collectVarsInExpr selfMod s f.value) Set.empty dict.frames
+  in
+    foldl (\s (Prop _ e) -> collectVarsInExpr selfMod s e) s1 dict.props
+
+collectVarsInExpr :: ModuleName -> Set (Qualified Ident) -> NeutralExpr -> Set (Qualified Ident)
+collectVarsInExpr selfMod = go
+  where
+  go s (NeutralExpr syn) = case syn of
+    Var qi@(Qualified (Just mn) _) | mn /= selfMod -> Set.insert qi s
+    other -> foldl go s other

@@ -6,6 +6,7 @@ module Pypurs.CodeGen.Convert.Env
   , CodegenRef(..)
   , CtorInfo
   , CtorMetaMap
+  , RegionCtor(..)
   , FnConv(..)
   , FnArityMap
   , LocalWorker
@@ -90,9 +91,7 @@ data CodegenRefType = RefStrict | RefLazy
 
 type CodegenName = Tuple Ident CodegenRefType
 
-data CodegenRef
-  = CodegenLocal (Maybe Ident) Level
-  | CodegenTopLevel Ident
+data CodegenRef = CodegenLocal (Maybe Ident) Level | CodegenTopLevel Ident
 
 derive instance Eq CodegenRef
 derive instance Ord CodegenRef
@@ -101,13 +100,16 @@ type CtorInfo =
   { size :: Int
   , tag :: Int
   , arity :: Int
+  , isEnum :: Boolean
   }
 
 type CtorMetaMap = Map (Qualified Ident) CtorInfo
 
-data FnConv
-  = FnPureUncurried Int
-  | FnEffectDirect Int
+data RegionCtor = RegionEnum Int | RegionNullary | RegionData
+
+derive instance Eq RegionCtor
+
+data FnConv = FnPureUncurried Int | FnEffectDirect Int
 
 derive instance Eq FnConv
 
@@ -123,6 +125,7 @@ newtype CodegenEnv = CodegenEnv
   , currentModule :: ModuleName
   , foreignIdents :: Set Ident
   , ctorMeta :: CtorMetaMap
+  , activeRegion :: Map (Qualified Ident) RegionCtor
   , globalConvs :: FnArityMap
   , localConvs :: Map CodegenRef LocalWorker
   , names :: Map CodegenRef CodegenName
@@ -141,12 +144,7 @@ type TcoJoin =
   , body :: TcoExpr
   }
 
-data ReturnMode
-  = Return
-  | AssignTo PyIdent
-  | Discard
-  | Continue
-  | UntilBreak
+data ReturnMode = Return | AssignTo PyIdent | Discard | Continue | UntilBreak
 
 derive instance Eq ReturnMode
 
@@ -179,11 +177,19 @@ extractModuleCtors mod =
     ( \acc dm ->
         let
           ctorsArr = Map.toUnfoldable dm.constructors :: Array (Tuple Ident CtorMeta)
+          isEnum =
+            unwrap mod.name == "Data.Ordering"
+              && Array.length ctorsArr >= 2
+              && Array.all (\(Tuple _ meta) -> Array.null meta.fields) ctorsArr
         in
           foldl
             ( \acc2 (Tuple ctorIdent meta) ->
                 Map.insert (Qualified (Just mod.name) ctorIdent)
-                  { size: Array.length ctorsArr, tag: meta.tag, arity: Array.length meta.fields }
+                  { size: Array.length ctorsArr
+                  , tag: meta.tag
+                  , arity: Array.length meta.fields
+                  , isEnum
+                  }
                   acc2
             )
             acc
@@ -256,19 +262,22 @@ freshName refType ident lvl (CodegenEnv env) =
       Nothing ->
         let
           fresh = if String.null base then Ident "_v0" else Ident base
+          m1 = Map.insert (CodegenLocal ident lvl) (Tuple fresh refType) env.names
+          m2 = case ident of
+            Just _ -> Map.insert (CodegenLocal Nothing lvl) (Tuple fresh refType) m1
+            Nothing -> m1
         in
-          Tuple fresh $ CodegenEnv env
-            { bound = Map.insert (Ident base) 1 env.bound
-            , names = Map.insert (CodegenLocal ident lvl) (Tuple fresh refType) env.names
-            }
+          Tuple fresh $ CodegenEnv env { bound = Map.insert (Ident base) 1 env.bound, names = m2 }
       Just n ->
         let
           fresh = Ident (base <> "_" <> show n)
+          m1 = Map.insert (CodegenLocal ident lvl) (Tuple fresh refType) env.names
+          m2 = case ident of
+            Just _ -> Map.insert (CodegenLocal Nothing lvl) (Tuple fresh refType) m1
+            Nothing -> m1
         in
           Tuple fresh $ CodegenEnv env
-            { bound = Map.insert (Ident base) (n + 1) env.bound
-            , names = Map.insert (CodegenLocal ident lvl) (Tuple fresh refType) env.names
-            }
+            { bound = Map.insert (Ident base) (n + 1) env.bound, names = m2 }
 
 freshNames
   :: forall f
@@ -302,9 +311,10 @@ lazyTopLevel ident (CodegenEnv env) =
   CodegenEnv env { names = Map.insert (CodegenTopLevel ident) (Tuple ident RefLazy) env.names }
 
 renameLocal :: Maybe Ident -> Level -> CodegenEnv -> CodegenName
-renameLocal ident lvl (CodegenEnv env) =
-  fromMaybe (Tuple (localIdent ident lvl) RefStrict)
-    (Map.lookup (CodegenLocal ident lvl) env.names)
+renameLocal ident lvl (CodegenEnv env) = case Map.lookup (CodegenLocal ident lvl) env.names of
+  Just hit -> hit
+  Nothing -> fromMaybe (Tuple (localIdent ident lvl) RefStrict)
+    (Map.lookup (CodegenLocal Nothing lvl) env.names)
 
 renameTopLevel :: Ident -> CodegenEnv -> CodegenName
 renameTopLevel ident (CodegenEnv env) =

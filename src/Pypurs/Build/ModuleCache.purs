@@ -24,7 +24,6 @@ import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
-import Data.String as String
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console as Console
@@ -32,7 +31,8 @@ import Effect.Exception (error, throwException)
 import Effect.Ref as Ref
 import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CacheWire
-  ( CachedMeta
+  ( CachedImplSection
+  , CachedMeta
   , CachedPy
   , ImplHash
   , ctorsToRecords
@@ -58,12 +58,14 @@ import Pypurs.Build.ModuleCache.Types
   , collectMetaOwners
   , decodeArityMap
   , encodeArityMap
+  , planSelfKeys
   )
 import Pypurs.Build.ModuleCache.Validate
   ( awaitUnavailable
   , collectReadDirectives
   , collectReadImpls
   , ctorOwnerKey
+  , dictOwnerKey
   , pubOwnerKey
   , validateMetaReads
   )
@@ -71,6 +73,7 @@ import Pypurs.Build.Parallel as Parallel
 import Pypurs.CodeGen.Convert.Env (CtorMetaMap, FnArityMap)
 import Pypurs.PyAst.Names (mangleForeignModuleName, mangleModuleName)
 import Pypurs.RuntimeNames as RN
+import Pypurs.TastPass.StaticSpec.Support (StaticDicts)
 import PureScript.Backend.Optimizer.Convert (BackendImplementations, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (ModuleName(..))
 import PureScript.Backend.Optimizer.Observation as Observation
@@ -102,46 +105,6 @@ prepareCacheSession ctx inputs = case planSelfKeys ctx inputs of
       , report
       }
 
-planSelfKeys
-  :: CacheContext
-  -> Array ModuleInput
-  -> Either String
-       { orderedNames :: Array String
-       , indexByName :: Map String Int
-       , selfKeys :: Map String String
-       }
-planSelfKeys ctx modules = do
-  names <- foldl addUnique (Right Map.empty) (Array.mapWithIndex Tuple modules)
-  let contextKey = hashContext ctx
-  selfKeys <- foldl (addKey contextKey) (Right Map.empty) modules
-  pure { orderedNames: map _.name modules, indexByName: names, selfKeys }
-  where
-  addUnique acc (Tuple i m) = do
-    seen <- acc
-    if m.name == "" || Map.member m.name seen then Left ("Duplicate module: " <> m.name)
-    else Right (Map.insert m.name i seen)
-  addKey contextKey acc m = do
-    ks <- acc
-    if m.coreFnDigest == "" then Left ("Missing digest for " <> m.name)
-    else
-      let
-        key = Bin.sha256Utf8 $ String.joinWith "\n"
-          [ contextKey
-          , m.name
-          , m.coreFnDigest
-          , if m.hasForeign then "1:" <> m.foreignSha else "0:"
-          ]
-      in
-        Right (Map.insert m.name key ks)
-
-hashContext :: CacheContext -> String
-hashContext ctx = Bin.sha256Utf8 $ String.joinWith "\n"
-  [ "pypurs-cache-v3"
-  , ctx.pypursVersion
-  , if ctx.devMode then "dev" else "release"
-  , ctx.directivesHash
-  ]
-
 preloadBuild :: Int -> CacheSession -> Effect PreloadedBuild
 preloadBuild jobs session = do
   index <- Bin.openCacheIndex session.directory session.outputDir
@@ -154,7 +117,7 @@ preloadBuild jobs session = do
   let initial = classifyLoaded loadedMap session.orderedNames
   for_ (Array.fromFoldable initial.provenHits) \name ->
     for_ (Map.lookup name loadedMap) \entry -> do
-      publishFromMeta live ownerExports entry.meta
+      publishFromMeta session implMemo loadedMap live ownerExports entry.meta
       Bin.recordHit live name
   let
     restoredHeaders = Map.fromFoldable $
@@ -236,31 +199,59 @@ classifyLoaded loaded orderedNames =
       }
       orderedNames
 
-publishFromMeta :: Bin.LiveState -> Bin.OwnerStore OwnerExports -> CachedMeta -> Effect Unit
-publishFromMeta live ownerExports meta =
+publishFromMeta
+  :: CacheSession
+  -> Bin.ImplMemo
+  -> Map String LoadedEntry
+  -> Bin.LiveState
+  -> Bin.OwnerStore OwnerExports
+  -> CachedMeta
+  -> Effect Unit
+publishFromMeta session implMemo loadedMap live ownerExports meta =
   let
     mn = ModuleName meta.moduleName
+    hasDicts = not (Array.null meta.dictHashes)
+    loadDicts =
+      if not hasDicts then pure Map.empty
+      else _.exportedDicts <$> loadCachedSection session implMemo loadedMap meta.moduleName
   in
-    publishOwner live ownerExports meta.moduleName meta.implHashes (recordsToCtors mn meta.ctors)
+    publishOwner live ownerExports meta.moduleName meta.implHashes meta.dictHashes
+      (recordsToCtors mn meta.ctors)
       meta.ctorsHash
       (decodeArityMap mn meta.arities)
+      hasDicts
+      loadDicts
 
 publishOwner
   :: Bin.LiveState
   -> Bin.OwnerStore OwnerExports
   -> String
   -> Array ImplHash
+  -> Array ImplHash
   -> CtorMetaMap
   -> String
   -> FnArityMap
+  -> Boolean
+  -> Effect StaticDicts
   -> Effect Unit
-publishOwner live ownerExports owner implHashes ctors ctorsHash arities = do
+publishOwner
+  live
+  ownerExports
+  owner
+  implHashes
+  dictHashes
+  ctors
+  ctorsHash
+  arities
+  hasDicts
+  loadDicts = do
   Bin.setOwnerImplHashes live owner (map _.ident implHashes) (map _.hash implHashes)
+  Bin.setOwnerImplHashes live (dictOwnerKey owner) (map _.ident dictHashes) (map _.hash dictHashes)
   Bin.setOwnerImplHashes live (ctorOwnerKey owner) [ "" ] [ ctorsHash ]
   let arityPairs = Map.toUnfoldable (encodeArityMap arities) :: Array _
   Bin.setOwnerArities live owner (map (\(Tuple k _) -> k) arityPairs)
     (map (\(Tuple _ v) -> v) arityPairs)
-  Bin.putOwner ownerExports owner { ctors, ctorsHash, arities }
+  Bin.putOwner ownerExports owner { ctors, ctorsHash, arities, hasDicts, loadDicts }
   Bin.recordHit live (pubOwnerKey owner)
 
 validateCandidate
@@ -291,22 +282,29 @@ validateCandidate session preloaded curIdx modName view =
           waitingAfter <- view.pending
           if waitingAfter then pure (Just (emptyHeaderModule modName entry.meta.directives))
           else if matched then do
-            publishFromMeta preloaded.live preloaded.ownerExports entry.meta
+            publishFromMeta session preloaded.implMemo preloaded.loaded preloaded.live
+              preloaded.ownerExports
+              entry.meta
             Bin.recordHit preloaded.live entry.name
             pure (Just (emptyHeaderModule modName entry.meta.directives))
           else pure Nothing
 
-loadCachedImpls :: CacheSession -> PreloadedBuild -> String -> Effect BackendImplementations
-loadCachedImpls session preloaded ownerName =
-  Bin.getOrLoad preloaded.implMemo ownerName \_ -> case Map.lookup ownerName preloaded.loaded of
+loadCachedSection
+  :: CacheSession -> Bin.ImplMemo -> Map String LoadedEntry -> String -> Effect CachedImplSection
+loadCachedSection session implMemo loadedMap ownerName =
+  Bin.getOrLoad implMemo ownerName \_ -> case Map.lookup ownerName loadedMap of
     Nothing -> throwException (error ("Missing module cache entry for " <> ownerName))
     Just entry -> do
       bytes <- Bin.loadCacheImpl session.directory entry.selfKey entry.name
       decodeImplSection bytes >>= case _ of
-        Just impls -> pure impls
+        Just sec -> pure sec
         Nothing -> do
           Bin.removeCacheFile session.directory entry.selfKey
           throwException (error cacheCorruptMarker)
+
+loadCachedImpls :: CacheSession -> PreloadedBuild -> String -> Effect BackendImplementations
+loadCachedImpls session preloaded ownerName =
+  _.implementations <$> loadCachedSection session preloaded.implMemo preloaded.loaded ownerName
 
 loadCachedPyOrFail :: CacheSession -> LoadedEntry -> Effect CachedPy
 loadCachedPyOrFail session entry = do
@@ -351,7 +349,7 @@ storeOne session preloaded inp = case Map.lookup inp.name session.selfKeys of
   Just selfKey -> do
     encImpl <- case inp.encodedImpl of
       Just e -> pure e
-      Nothing -> encodeAndHashImplSection inp.backend.implementations
+      Nothing -> encodeAndHashImplSection inp.backend.implementations inp.exportedDicts
     mbReadImpls <- case inp.reads of
       Nothing -> pure (Just [])
       Just reads -> collectReadImpls preloaded.live reads.implementations
@@ -373,7 +371,9 @@ storeOne session preloaded inp = case Map.lookup inp.name session.selfKeys of
             , ctorsHash: hashCtorRecords ctors
             , arities: encodeArityMap inp.arities
             , implHashes: encImpl.implHashes
+            , dictHashes: encImpl.dictHashes
             , readImpls
+            , readDicts: inp.readDicts
             , readDirectives: collectReadDirectives inp.reads
             , readArities: inp.readArities
             , readCtors: inp.readCtors

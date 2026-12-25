@@ -60,7 +60,7 @@ workspace:
       ref: 1c853e28f1ac7a0ff8a7dcf7b91c87eee4689241
     exceptions:
       git: https://github.com/0x000000000000000000001/pypurs-exceptions.git
-      ref: 9cb7e8ede2468754ed22b67cb6d63c8c486ffd8a
+      ref: f1a9b4a7565606b4b61d85dc69c789ad2104e1bc
     foldable-traversable:
       git: https://github.com/0x000000000000000000001/pypurs-foldable-traversable.git
       ref: 6c53d647d23765e0ce53be461d7e37c7d23f6760
@@ -212,7 +212,7 @@ workspace:
 | `debug` | [pypurs-debug](https://github.com/0x000000000000000000001/pypurs-debug) | `8e1f17a5ac42` |
 | `effect` | [pypurs-effect](https://github.com/0x000000000000000000001/pypurs-effect) | `0126651edd01` |
 | `enums` | [pypurs-enums](https://github.com/0x000000000000000000001/pypurs-enums) | `1c853e28f1ac` |
-| `exceptions` | [pypurs-exceptions](https://github.com/0x000000000000000000001/pypurs-exceptions) | `9cb7e8ede246` |
+| `exceptions` | [pypurs-exceptions](https://github.com/0x000000000000000000001/pypurs-exceptions) | `f1a9b4a75656` |
 | `foldable-traversable` | [pypurs-foldable-traversable](https://github.com/0x000000000000000000001/pypurs-foldable-traversable) | `6c53d647d237` |
 | `foreign` | [pypurs-foreign](https://github.com/0x000000000000000000001/pypurs-foreign) | `60eed33f6a2f` |
 | `foreign-object` | [pypurs-foreign-object](https://github.com/0x000000000000000000001/pypurs-foreign-object) | `e932139d65d7` |

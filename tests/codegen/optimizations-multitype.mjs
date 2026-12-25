@@ -334,3 +334,189 @@ def boom(_x: int) -> bool:
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Wave 4 passes (ClosedRegion, NestedState, Int32Range, Peephole Ord/NaN) across Int, Number, String, Boolean, Record, ADT, and newtype', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-wave4-multitype-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'spago.yaml'),
+      `package:
+  name: wave4-multitype
+  dependencies:
+    - console
+    - effect
+    - integers
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    prelude:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-prelude'))}
+    effect:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-effect'))}
+    console:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-console'))}
+    integers:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-integers'))}
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.purs'),
+      `module Main where
+
+import Prelude
+import Data.Int.Bits (shl)
+import Effect (Effect)
+import Effect.Console (log)
+
+foreign import opaque :: forall a. a -> a
+foreign import isBoxedNode :: Tree -> Boolean
+foreign import isBoxedShade :: Shade -> Boolean
+foreign import isNegZero :: Number -> Boolean
+foreign import mkNaN :: Unit -> Number
+foreign import mkInf :: Unit -> Number
+
+-- ClosedRegion candidate: enum + nullable 2-ctor sum
+data Shade = Light | Dark
+data Tree = Leaf | Branch Shade Int Tree Tree
+
+newtype Score = Score Int
+
+build :: Int -> Tree -> Tree
+build n acc =
+  if n <= 0 then acc
+  else build (n - 1) (Branch (if mod n 2 == 0 then Light else Dark) n acc Leaf)
+
+sumTree :: Tree -> Int
+sumTree Leaf = 0
+sumTree (Branch Light v l r) = v + sumTree l + sumTree r
+sumTree (Branch Dark v l r) = (v * 2) + sumTree l + sumTree r
+
+-- Closed scalar entry: must specialize to unboxed enum + nullable None
+closedTotal :: Int -> Int
+closedTotal n = sumTree (build n Leaf)
+
+-- Public boxed export: must stay boxed tuple at FFI
+publicTree :: Int -> Tree
+publicTree n = build n Leaf
+
+-- NestedState candidate: nested Tuple/Record loop state with Int, Number, String, Boolean
+data P a b = P a b
+
+runNested :: Int -> Int -> P { s :: Int, tag :: String } { x :: Number, ok :: Boolean } -> P { s :: Int, tag :: String } { x :: Number, ok :: Boolean }
+runNested i n st@(P a b) =
+  if i >= n then st
+  else
+    let
+      nextA = { s: a.s + (mod i 7) + 1, tag: if i == 2 then "mid" else a.tag }
+      nextB = { x: b.x + 0.25, ok: not b.ok }
+    in
+      runNested (i + 1) n (P nextA nextB)
+
+-- 3-way compare & min/max across Int, Number (incl. NaN / -0.0 / Inf), String, Boolean
+cmpTag :: forall a. Ord a => a -> a -> String
+cmpTag a b = case compare a b of
+  LT -> "LT"
+  EQ -> "EQ"
+  GT -> "GT"
+
+main :: Effect Unit
+main = do
+  let
+    n = opaque 6
+    ct = closedTotal n
+    pt = publicTree n
+    boxedOk = isBoxedNode pt && isBoxedNode (opaque Leaf) && isBoxedShade (opaque Light) && isBoxedShade (opaque Dark)
+    -- Int32Range edge cases: top/bottom wrap + shl wrap
+    ovfAdd = (opaque 2147483647) + (opaque 1)
+    ovfSub = (opaque (-2147483648)) - (opaque 1)
+    ovfShl = shl (opaque 1) (opaque 31)
+    -- Ord/NaN/-0.0/Inf exact semantics
+    nanVal = mkNaN unit
+    infVal = mkInf unit
+    negZ = opaque (-0.0)
+    posZ = opaque 0.0
+    ordLine =
+      cmpTag (opaque 3) (opaque 5) <> ","
+        <> cmpTag (opaque "b") (opaque "b") <> ","
+        <> cmpTag (opaque true) (opaque false) <> ","
+        <> show (min (opaque 10) (opaque 4)) <> ","
+        <> show (max (opaque 10) (opaque 4)) <> ","
+        <> show (nanVal > 1.0) <> ","
+        <> show (nanVal < 1.0) <> ","
+        <> show (min nanVal 2.5 == 2.5) <> ","
+        <> show (infVal > 1.0) <> ","
+        <> show (isNegZero (negZ + negZ)) <> ","
+        <> show (negZ == posZ)
+    -- NestedState + newtype
+    P ra rb = runNested 0 (opaque 5) (P { s: 0, tag: "init" } { x: 1.0, ok: false })
+    Score sc = Score (ra.s + ct)
+  log ("closed=" <> show ct <> " boxed=" <> show boxedOk <> " score=" <> show sc)
+  log ("i32=" <> show ovfAdd <> "," <> show ovfSub <> "," <> show ovfShl)
+  log ("ord=" <> ordLine)
+  log ("nested=" <> show ra.s <> "," <> ra.tag <> "," <> show rb.x <> "," <> show rb.ok)
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.py'),
+      `import math
+
+def opaque(x):
+    return x
+
+def isBoxedNode(t):
+    if isinstance(t, tuple) and len(t) == 1 and t[0] == 0:
+        return True
+    return isinstance(t, tuple) and len(t) == 5 and t[0] == 1
+
+def isBoxedShade(s):
+    return isinstance(s, tuple) and len(s) == 1 and s[0] in (0, 1)
+
+def isNegZero(x):
+    return x == 0.0 and math.copysign(1.0, x) < 0.0
+
+def mkNaN(_u):
+    return float("nan")
+
+def mkInf(_u):
+    return float("inf")
+`,
+    );
+
+    execFileSync('npx', ['spago', 'fetch'], {
+      cwd: dir,
+      stdio: 'pipe',
+      env: { ...process.env, PATH: `${path.join(root, 'node_modules/.bin')}:${process.env.PATH}` },
+    });
+    execFileSync('node', [jsBin, '--main', 'Main', '--bundle', '--quiet'], { cwd: dir });
+
+    const genMain = fs.readFileSync(path.join(dir, 'output', '_ps', 'm_Main.py'), 'utf8');
+    assert.match(genMain, /__pypurs_reg_sumTree/, 'ClosedRegion should clone closed scalar region');
+    assert.match(genMain, /is None/, 'ClosedRegion should unbox nullable Tree inside region');
+    assert.match(genMain, /_ns_/, 'NestedState should scalarize nested loop accumulator');
+
+    const expected = [
+      'closed=30 boxed=true score=45',
+      'i32=-2147483648,2147483647,-2147483648',
+      'ord=LT,EQ,GT,4,10,false,false,true,true,true,true',
+      'nested=15,mid,2.25,true',
+    ].join('\n');
+
+    for (const py of pythons) {
+      const modOut = execFileSync(py, ['output/Main/main.py'], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(modOut, expected, `modular mismatch on ${py}`);
+      const bunOut = execFileSync(py, ['output/Main/main.bundle.py'], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(bunOut, expected, `bundle mismatch on ${py}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

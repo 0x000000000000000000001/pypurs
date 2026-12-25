@@ -38,8 +38,8 @@ export const layerRules = [
   },
   {
     layer: /^Pypurs\.TastPass\.Common(\.|$)/,
-    allows: (name) => /^Pypurs\.TastPass\.Common(\.|$)/.test(name),
-    message: 'TastPass.Common helpers may only depend on TastPass.Common modules',
+    allows: (name) => /^Pypurs\.TastPass\.Common(\.|$)/.test(name) || name === 'Pypurs.Budget',
+    message: 'TastPass.Common helpers may only depend on TastPass.Common modules and Budget',
   },
   {
     layer: /^Pypurs\.PyPass(\.|$)/,

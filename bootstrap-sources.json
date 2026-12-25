@@ -3,7 +3,7 @@
   "compiler": {
     "pbo": {
       "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-      "rev": "a9956e7987bdddc73ec11586b6e8ceca64e4f273"
+      "rev": "6ee70da21267e3ee10446e71b7c971bab62278dd"
     },
     "mu": {
       "url": "https://github.com/0x000000000000000000001/mu.git",
@@ -25,7 +25,7 @@
   "benchmark": {
     "polypurs": {
       "url": "https://github.com/0x000000000000000000001/polypurs.git",
-      "rev": "16fa2571d1f5b5d4753f94005cf13d1295d6ebfa"
+      "rev": "c9ccf43d3d5fef1404a3820a01bc549ac125e7c3"
     }
   },
   "libraries": {
@@ -83,7 +83,7 @@
     },
     "exceptions": {
       "url": "https://github.com/0x000000000000000000001/pypurs-exceptions.git",
-      "rev": "9cb7e8ede2468754ed22b67cb6d63c8c486ffd8a"
+      "rev": "f1a9b4a7565606b4b61d85dc69c789ad2104e1bc"
     },
     "foldable-traversable": {
       "url": "https://github.com/0x000000000000000000001/pypurs-foldable-traversable.git",

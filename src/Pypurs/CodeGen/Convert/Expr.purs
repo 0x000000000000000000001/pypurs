@@ -17,10 +17,12 @@ import Data.Tuple (Tuple(..), snd)
 import Pypurs.CodeGen.Convert.Block (Lowered, ensureNonEmpty)
 import Pypurs.CodeGen.Convert.Block (classifyFn, isLazyBinding) as BlockReExport
 import Pypurs.CodeGen.Convert.Block as Block
+import Pypurs.CodeGen.Convert.BranchExpr (codegenBranchExpr)
 import Pypurs.CodeGen.Convert.Env
   ( BlockMode
   , CodegenEnv(..)
   , CodegenRefType(..)
+  , RegionCtor(..)
   , codegenName
   , effectMode
   , freshName
@@ -51,7 +53,6 @@ import PureScript.Backend.Optimizer.Syntax
   , BackendOperator2(..)
   , BackendSyntax(..)
   , Level
-  , Pair(..)
   )
 
 codegenBlockStatements :: BlockMode -> CodegenEnv -> TcoExpr -> Array PyStmt
@@ -61,11 +62,26 @@ codegenBlockStatements mode env expr =
 pureExpr :: CodegenEnv -> PyExpr -> Lowered
 pureExpr env expr = { stmts: [], expr, env }
 
+codegenVar :: CodegenEnv -> Qualified Ident -> Lowered
+codegenVar env@(CodegenEnv e) qual =
+  let
+    fullQual = case qual of
+      Qualified Nothing ident -> Qualified (Just e.currentModule) ident
+      other -> other
+  in
+    case Map.lookup fullQual e.activeRegion of
+      Just (RegionEnum tag) -> pureExpr env (PyInt tag)
+      Just RegionNullary -> pureExpr env PyNone
+      _ -> case Map.lookup fullQual e.ctorMeta of
+        Just info | info.isEnum -> pureExpr env (PyInt info.tag)
+        _ -> case qual of
+          Qualified (Just mn) ident | mn == e.currentModule -> pureExpr env
+            (codegenName (renameTopLevel ident env))
+          _ -> pureExpr env (PyVar (PyUserIdent <$> qual))
+
 codegenExpr :: CodegenEnv -> TcoExpr -> Lowered
 codegenExpr env@(CodegenEnv e) tcoExpr@(TcoExpr _ expr) = case expr of
-  Var (Qualified (Just mn) ident) | mn == e.currentModule ->
-    pureExpr env (codegenName (renameTopLevel ident env))
-  Var qual -> pureExpr env (PyVar (PyUserIdent <$> qual))
+  Var qual -> codegenVar env qual
   Local ident lvl -> pureExpr env (codegenName (renameLocal ident lvl env))
   Lit lit -> codegenLit env lit
   App fn args -> codegenApp env fn (NonEmptyArray.toArray args)
@@ -86,7 +102,8 @@ codegenExpr env@(CodegenEnv e) tcoExpr@(TcoExpr _ expr) = case expr of
   PrimEffect _ -> emitWrappedBlock "eff" effectMode false env tcoExpr
   PrimUndefined -> pureExpr env PyUnit
   Fail _ -> pureExpr env (PyRuntimeCall RN.failHelper [])
-  Branch branches fallback -> codegenBranchExpr env (NonEmptyArray.toArray branches) fallback
+  Branch branches fallback -> codegenBranchExpr codegenExpr env (NonEmptyArray.toArray branches)
+    fallback
   Let ident lvl binding body -> codegenLetExpr env ident lvl binding body
   LetRec _ _ _ -> emitWrappedBlock "blk" pureMode true env tcoExpr
   EffectBind _ _ _ _ -> emitWrappedBlock "eff" effectMode false env tcoExpr
@@ -211,13 +228,19 @@ codegenCurriedFunction env fnId params bodyStmts = case bodyStmts of
           { stmts: [ workerDef ], expr: curried, env }
 
 codegenAccessor :: CodegenEnv -> TcoExpr -> BackendAccessor -> Lowered
-codegenAccessor env a acc =
+codegenAccessor env@(CodegenEnv e) a acc =
   let
     r = codegenExpr env a
     expr = case acc of
       GetProp prop -> PyIndex r.expr (PyStr prop)
       GetCtorField _ ProductType _ _ _ ix -> PyIndex r.expr (PyInt ix)
-      GetCtorField _ SumType _ _ _ ix -> PyIndex r.expr (PyInt (ix + 1))
+      GetCtorField (Qualified mbMod ctorId) SumType _ _ _ ix ->
+        let
+          fq = Qualified (Just (fromMaybe e.currentModule mbMod)) ctorId
+        in
+          case Map.lookup fq e.activeRegion of
+            Just RegionData -> PyIndex r.expr (PyInt ix)
+            _ -> PyIndex r.expr (PyInt (ix + 1))
       GetIndex ix -> PyIndex r.expr (PyInt ix)
   in
     r { expr = expr }
@@ -234,13 +257,14 @@ codegenUpdate env base props =
 ctorTupleExpr :: CodegenEnv -> ModuleName -> ConstructorType -> Ident -> Array PyExpr -> PyExpr
 ctorTupleExpr (CodegenEnv e) modName ct tag args = case ct of
   ProductType -> PyTuple args
-  SumType ->
-    let
-      tagNum = case Map.lookup (Qualified (Just modName) tag) e.ctorMeta of
-        Just info -> info.tag
-        Nothing -> 0
-    in
-      PyTuple (Array.cons (PyInt tagNum) args)
+  SumType -> case Map.lookup (Qualified (Just modName) tag) e.activeRegion of
+    Just (RegionEnum t) | Array.null args -> PyInt t
+    Just RegionNullary | Array.null args -> PyNone
+    Just RegionData -> PyTuple args
+    _ -> case Map.lookup (Qualified (Just modName) tag) e.ctorMeta of
+      Just info | info.isEnum && Array.null args -> PyInt info.tag
+      Just info -> PyTuple (Array.cons (PyInt info.tag) args)
+      Nothing -> PyTuple (Array.cons (PyInt 0) args)
 
 codegenCtorFactory
   :: CodegenEnv -> ModuleName -> ConstructorType -> Ident -> Array String -> Lowered
@@ -269,7 +293,7 @@ codegenPrimOpExpr env@(CodegenEnv e) = case _ of
       ra = codegenExpr env a
     in
       { stmts: ra.stmts
-      , expr: codegenPrimOp e.currentModule e.ctorMeta (Op1 u ra.expr)
+      , expr: codegenPrimOp e.currentModule e.ctorMeta e.activeRegion (Op1 u ra.expr)
       , env: ra.env
       }
   Op2 OpBooleanAnd a c -> codegenShortCircuit env false a c
@@ -280,7 +304,7 @@ codegenPrimOpExpr env@(CodegenEnv e) = case _ of
       rc = codegenExpr ra.env c
     in
       { stmts: ra.stmts <> rc.stmts
-      , expr: codegenPrimOp e.currentModule e.ctorMeta (Op2 b ra.expr rc.expr)
+      , expr: codegenPrimOp e.currentModule e.ctorMeta e.activeRegion (Op2 b ra.expr rc.expr)
       , env: rc.env
       }
 
@@ -293,7 +317,7 @@ codegenShortCircuit env@(CodegenEnv e) isOr a c =
   in
     if Array.null rc.stmts then
       { stmts: ra.stmts
-      , expr: codegenPrimOp e.currentModule e.ctorMeta (Op2 op ra.expr rc.expr)
+      , expr: codegenPrimOp e.currentModule e.ctorMeta e.activeRegion (Op2 op ra.expr rc.expr)
       , env: rc.env
       }
     else
@@ -322,70 +346,6 @@ codegenLetExpr env ident lvl binding body =
     , expr: rBody.expr
     , env: rBody.env
     }
-
-codegenBranchExpr :: CodegenEnv -> Array (Pair TcoExpr) -> TcoExpr -> Lowered
-codegenBranchExpr env branches fallback = case tryPureTernary env branches fallback of
-  Just res -> res
-  Nothing ->
-    let
-      Tuple resVar env0 = genFresh "br" env
-      res = emitBranchChain env0 resVar branches fallback
-    in
-      { stmts: res.stmts, expr: localVar resVar, env: res.env }
-
-tryPureTernary :: CodegenEnv -> Array (Pair TcoExpr) -> TcoExpr -> Maybe Lowered
-tryPureTernary env0 branches fallback = case Array.uncons branches of
-  Nothing ->
-    let
-      rf = codegenExpr env0 fallback
-    in
-      if Array.null rf.stmts then Just rf else Nothing
-  Just { head: Pair c0 b0, tail } ->
-    let
-      rc0 = codegenExpr env0 c0
-      rb0 = codegenExpr rc0.env b0
-    in
-      if not (Array.null rb0.stmts) then Nothing
-      else map
-        (\rt -> { stmts: rc0.stmts, expr: PyTernary rc0.expr rb0.expr rt.expr, env: rt.env })
-        (goPure rb0.env tail fallback)
-  where
-  goPure env bs fb = case Array.uncons bs of
-    Nothing ->
-      let
-        rf = codegenExpr env fb
-      in
-        if Array.null rf.stmts then Just rf else Nothing
-    Just { head: Pair c b, tail } ->
-      let
-        rc = codegenExpr env c
-        rb = codegenExpr rc.env b
-      in
-        if not (Array.null rc.stmts) || not (Array.null rb.stmts) then Nothing
-        else map
-          (\rt -> { stmts: [], expr: PyTernary rc.expr rb.expr rt.expr, env: rt.env })
-          (goPure rb.env tail fb)
-
-emitBranchChain
-  :: CodegenEnv
-  -> PyIdent
-  -> Array (Pair TcoExpr)
-  -> TcoExpr
-  -> { stmts :: Array PyStmt, env :: CodegenEnv }
-emitBranchChain env target branches fallback = case Array.uncons branches of
-  Nothing ->
-    let
-      rf = codegenExpr env fallback
-    in
-      { stmts: rf.stmts <> [ PyAssign (localVar target) rf.expr ], env: rf.env }
-  Just { head: Pair c b, tail } ->
-    let
-      rc = codegenExpr env c
-      rb = codegenExpr rc.env b
-      rt = emitBranchChain rb.env target tail fallback
-      thenStmts = rb.stmts <> [ PyAssign (localVar target) rb.expr ]
-    in
-      { stmts: rc.stmts <> [ PyIf rc.expr thenStmts rt.stmts ], env: rt.env }
 
 emitWrappedBlock :: String -> BlockMode -> Boolean -> CodegenEnv -> TcoExpr -> Lowered
 emitWrappedBlock tag mode callNow env expr =

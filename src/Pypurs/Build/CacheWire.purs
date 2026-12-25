@@ -10,6 +10,7 @@ module Pypurs.Build.CacheWire
   , ReadOwnerHash
   , CachedMeta
   , CachedPy
+  , CachedImplSection
   , EncodedImplSection
   , encodeFnConv
   , decodeFnConv
@@ -38,19 +39,15 @@ import Effect (Effect)
 import Pypurs.Build.CacheBin
   ( BinBytes
   , BinReader
-  , BinWriter
   , beginBindingHash
   , endBindingHash
-  , failReader
   , finishWriter
   , newDualWriter
   , newWriter
   , readStr
-  , readU8
   , readVarInt
   , sha256Utf8
   , writeStr
-  , writeU8
   , writeVarInt
   )
 import Pypurs.Build.CacheWire.Analysis
@@ -58,6 +55,16 @@ import Pypurs.Build.CacheWire.Analysis
   , readExternImpl
   , writeAnalysis
   , writeExternImpl
+  )
+import Pypurs.Build.CacheWire.Directives
+  ( readDirectiveMap
+  , readInlineAccessor
+  , readInlineDirective
+  , readStaticDict
+  , writeDirectiveMap
+  , writeInlineAccessor
+  , writeInlineDirective
+  , writeStaticDict
   )
 import Pypurs.Build.CacheWire.ExprType (openWireReader, wireReaderAtEnd)
 import Pypurs.Build.CacheWire.Primitives
@@ -73,18 +80,17 @@ import Pypurs.Build.CacheWire.Primitives
   , writeQualIdent
   )
 import Pypurs.CodeGen.Convert.Env (CtorMetaMap, FnConv(..))
+import Pypurs.TastPass.StaticSpec.Support (StaticDicts)
 import PureScript.Backend.Optimizer.Convert (BackendImplementations, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName, Qualified(..))
 import PureScript.Backend.Optimizer.Semantics
-  ( EvalRef(..)
-  , InlineAccessor(..)
-  , InlineDirective(..)
+  ( InlineAccessor
+  , InlineDirective
   , InlineDirectiveMap
   )
-import PureScript.Backend.Optimizer.Syntax (Level(..))
 
 type ImplHash = { ident :: String, hash :: String }
-type CtorRecord = { ident :: String, size :: Int, tag :: Int, arity :: Int }
+type CtorRecord = { ident :: String, size :: Int, tag :: Int, arity :: Int, isEnum :: Boolean }
 type ReadImpl = { owner :: String, ident :: String, expectedHash :: String }
 
 type ReadDirective =
@@ -109,7 +115,9 @@ type CachedMeta =
   , ctorsHash :: String
   , arities :: Map String Int
   , implHashes :: Array ImplHash
+  , dictHashes :: Array ImplHash
   , readImpls :: Array ReadImpl
+  , readDicts :: Array ReadImpl
   , readDirectives :: Array ReadDirective
   , readArities :: Array ReadArity
   , readCtors :: Array ReadOwnerHash
@@ -120,9 +128,15 @@ type CachedPy =
   , bundleBlock :: Maybe String
   }
 
+type CachedImplSection =
+  { implementations :: BackendImplementations
+  , exportedDicts :: StaticDicts
+  }
+
 type EncodedImplSection =
   { bytes :: BinBytes
   , implHashes :: Array ImplHash
+  , dictHashes :: Array ImplHash
   }
 
 encodeFnConv :: FnConv -> Int
@@ -139,20 +153,26 @@ ctorsToRecords :: CtorMetaMap -> Array CtorRecord
 ctorsToRecords ctors =
   map
     ( \(Tuple (Qualified _ (Ident ident)) info) ->
-        { ident, size: info.size, tag: info.tag, arity: info.arity }
+        { ident, size: info.size, tag: info.tag, arity: info.arity, isEnum: info.isEnum }
     )
     (Map.toUnfoldable ctors :: Array _)
 
 recordsToCtors :: ModuleName -> Array CtorRecord -> CtorMetaMap
 recordsToCtors mn recs =
   Map.fromFoldable $ map
-    (\r -> Tuple (Qualified (Just mn) (Ident r.ident)) { size: r.size, tag: r.tag, arity: r.arity })
+    ( \r -> Tuple (Qualified (Just mn) (Ident r.ident))
+        { size: r.size, tag: r.tag, arity: r.arity, isEnum: r.isEnum }
+    )
     recs
 
 hashCtorRecords :: Array CtorRecord -> String
 hashCtorRecords recs =
   sha256Utf8 $ String.joinWith "\n" $
-    map (\r -> r.ident <> ":" <> show r.size <> ":" <> show r.tag <> ":" <> show r.arity) recs
+    map
+      ( \r -> r.ident <> ":" <> show r.size <> ":" <> show r.tag <> ":" <> show r.arity <> ":"
+          <> if r.isEnum then "1" else "0"
+      )
+      recs
 
 emptyHeaderModule :: ModuleName -> InlineDirectiveMap -> BackendModule
 emptyHeaderModule name directives =
@@ -170,57 +190,6 @@ emptyHeaderModule name directives =
   , directives
   }
 
-writeInlineAccessor :: BinWriter -> InlineAccessor -> Effect Unit
-writeInlineAccessor w = case _ of
-  InlineProp s -> writeU8 w 0 *> writeStr w s
-  InlineSpineProp s -> writeU8 w 1 *> writeStr w s
-  InlineRef -> writeU8 w 2
-
-readInlineAccessor :: BinReader -> Effect InlineAccessor
-readInlineAccessor r = readU8 r >>= case _ of
-  0 -> InlineProp <$> readStr r
-  1 -> InlineSpineProp <$> readStr r
-  2 -> pure InlineRef
-  _ -> failReader r *> pure InlineRef
-
-writeInlineDirective :: BinWriter -> InlineDirective -> Effect Unit
-writeInlineDirective w = case _ of
-  InlineDefault -> writeU8 w 0
-  InlineNever -> writeU8 w 1
-  InlineAlways -> writeU8 w 2
-  InlineArity n -> writeU8 w 3 *> writeVarInt w n
-
-readInlineDirective :: BinReader -> Effect InlineDirective
-readInlineDirective r = readU8 r >>= case _ of
-  0 -> pure InlineDefault
-  1 -> pure InlineNever
-  2 -> pure InlineAlways
-  3 -> InlineArity <$> readVarInt r
-  _ -> failReader r *> pure InlineDefault
-
-writeEvalRef :: BinWriter -> EvalRef -> Effect Unit
-writeEvalRef w = case _ of
-  EvalExtern qi -> writeU8 w 0 *> writeQualIdent w qi
-  EvalLocal mbId (Level lvl) ->
-    writeU8 w 1 *> writeMaybe w (\w' (Ident s) -> writeStr w' s) mbId *> writeVarInt w lvl
-
-readEvalRef :: BinReader -> Effect EvalRef
-readEvalRef r = readU8 r >>= case _ of
-  0 -> EvalExtern <$> readQualIdent r
-  1 -> do
-    mbId <- readMaybe r (\r' -> Ident <$> readStr r')
-    lvl <- readVarInt r
-    pure (EvalLocal mbId (Level lvl))
-  _ -> failReader r *> pure (EvalLocal Nothing (Level 0))
-
-writeDirectiveMap :: BinWriter -> InlineDirectiveMap -> Effect Unit
-writeDirectiveMap w =
-  writeMap w writeEvalRef (\w' -> writeMap w' writeInlineAccessor writeInlineDirective)
-
-readDirectiveMap :: BinReader -> Effect InlineDirectiveMap
-readDirectiveMap r = readMap r readEvalRef
-  (\r' -> readMap r' readInlineAccessor readInlineDirective)
-
 encodeMeta :: CachedMeta -> Effect BinBytes
 encodeMeta m = do
   w <- newWriter
@@ -236,7 +205,9 @@ encodeMeta m = do
   writeStr w m.ctorsHash
   writeMap w writeStr writeVarInt m.arities
   writeArray w (\w' h -> writeStr w' h.ident *> writeStr w' h.hash) m.implHashes
+  writeArray w (\w' h -> writeStr w' h.ident *> writeStr w' h.hash) m.dictHashes
   writeArray w writeReadImpl m.readImpls
+  writeArray w writeReadImpl m.readDicts
   writeArray w writeReadDir m.readDirectives
   writeArray w writeReadArity m.readArities
   writeArray w (\w' r -> writeStr w' r.owner *> writeStr w' r.expectedHash) m.readCtors
@@ -244,6 +215,7 @@ encodeMeta m = do
   where
   writeCtorRec w' c =
     writeStr w' c.ident *> writeVarInt w' c.size *> writeVarInt w' c.tag *> writeVarInt w' c.arity
+      *> writeBool w' c.isEnum
   writeReadImpl w' r = writeStr w' r.owner *> writeStr w' r.ident *> writeStr w' r.expectedHash
   writeReadDir w' r = do
     writeStr w' r.owner
@@ -268,7 +240,9 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     ctorsHash <- readStr wr.r
     arities <- readMap wr.r readStr readVarInt
     implHashes <- readArray wr.r (\r' -> { ident: _, hash: _ } <$> readStr r' <*> readStr r')
+    dictHashes <- readArray wr.r (\r' -> { ident: _, hash: _ } <$> readStr r' <*> readStr r')
     readImpls <- readArray wr.r readReadImpl
+    readDicts <- readArray wr.r readReadImpl
     readDirectives <- readArray wr.r readReadDir
     readArities <- readArray wr.r readReadArity
     readCtors <- readArray wr.r (\r' -> { owner: _, expectedHash: _ } <$> readStr r' <*> readStr r')
@@ -287,28 +261,39 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
         , ctorsHash
         , arities
         , implHashes
+        , dictHashes
         , readImpls
+        , readDicts
         , readDirectives
         , readArities
         , readCtors
         }
       else Nothing
-  where
-  readCtorRec r' =
-    { ident: _, size: _, tag: _, arity: _ } <$> readStr r' <*> readVarInt r' <*> readVarInt r'
-      <*> readVarInt r'
-  readReadImpl r' =
-    { owner: _, ident: _, expectedHash: _ } <$> readStr r' <*> readStr r' <*> readStr r'
-  readReadDir r' = do
-    owner <- readStr r'
-    ident <- readStr r'
-    expected <- readMaybe r' (\r2 -> readMap r2 readInlineAccessor readInlineDirective)
-    pure { owner, ident, expected }
-  readReadArity r' = do
-    owner <- readStr r'
-    key <- readStr r'
-    expected <- readMaybe r' readVarInt
-    pure { owner, key, expected }
+
+readCtorRec :: BinReader -> Effect CtorRecord
+readCtorRec r' =
+  { ident: _, size: _, tag: _, arity: _, isEnum: _ } <$> readStr r' <*> readVarInt r'
+    <*> readVarInt r'
+    <*> readVarInt r'
+    <*> readBool r'
+
+readReadImpl :: BinReader -> Effect ReadImpl
+readReadImpl r' =
+  { owner: _, ident: _, expectedHash: _ } <$> readStr r' <*> readStr r' <*> readStr r'
+
+readReadDir :: BinReader -> Effect ReadDirective
+readReadDir r' = do
+  owner <- readStr r'
+  ident <- readStr r'
+  expected <- readMaybe r' (\r2 -> readMap r2 readInlineAccessor readInlineDirective)
+  pure { owner, ident, expected }
+
+readReadArity :: BinReader -> Effect ReadArity
+readReadArity r' = do
+  owner <- readStr r'
+  key <- readStr r'
+  expected <- readMaybe r' readVarInt
+  pure { owner, key, expected }
 
 encodePy :: CachedPy -> Effect BinBytes
 encodePy py = do
@@ -326,16 +311,19 @@ decodePy bytes = openWireReader bytes >>= case _ of
     ok <- wireReaderAtEnd wr
     pure $ if ok then Just { modularPy, bundleBlock } else Nothing
 
-encodeAndHashImplSection :: BackendImplementations -> Effect EncodedImplSection
-encodeAndHashImplSection impls = do
+encodeAndHashImplSection :: BackendImplementations -> StaticDicts -> Effect EncodedImplSection
+encodeAndHashImplSection impls dicts = do
   w <- newDualWriter
-  let entries = Map.toUnfoldable impls :: Array _
-  writeVarInt w (Array.length entries)
-  implHashes <- goEntries w entries []
+  let implEntries = Map.toUnfoldable impls :: Array _
+  writeVarInt w (Array.length implEntries)
+  implHashes <- goImpls w implEntries []
+  let dictEntries = Map.toUnfoldable dicts :: Array _
+  writeVarInt w (Array.length dictEntries)
+  dictHashes <- goDicts w dictEntries []
   bytes <- finishWriter w
-  pure { bytes, implHashes }
+  pure { bytes, implHashes, dictHashes }
   where
-  goEntries w remaining acc = case Array.uncons remaining of
+  goImpls w remaining acc = case Array.uncons remaining of
     Nothing -> pure acc
     Just { head: Tuple qi (Tuple an impl), tail } -> do
       beginBindingHash w
@@ -344,21 +332,42 @@ encodeAndHashImplSection impls = do
       writeExternImpl w impl
       hash <- endBindingHash w
       let Ident ident = case qi of Qualified _ id_ -> id_
-      goEntries w tail (Array.snoc acc { ident, hash })
+      goImpls w tail (Array.snoc acc { ident, hash })
 
-decodeImplSection :: BinBytes -> Effect (Maybe BackendImplementations)
+  goDicts w remaining acc = case Array.uncons remaining of
+    Nothing -> pure acc
+    Just { head: Tuple qi dict, tail } -> do
+      beginBindingHash w
+      writeQualIdent w qi
+      writeStaticDict w dict
+      hash <- endBindingHash w
+      let Ident ident = case qi of Qualified _ id_ -> id_
+      goDicts w tail (Array.snoc acc { ident, hash })
+
+decodeImplSection :: BinBytes -> Effect (Maybe CachedImplSection)
 decodeImplSection bytes = openWireReader bytes >>= case _ of
   Nothing -> pure Nothing
   Just wr -> do
-    count <- readVarInt wr.r
-    entries <- readN wr count []
+    implCount <- readVarInt wr.r
+    impls <- readImpls wr implCount []
+    dictCount <- readVarInt wr.r
+    dicts <- readDicts wr dictCount []
     ok <- wireReaderAtEnd wr
-    pure $ if ok then Just (Map.fromFoldable entries) else Nothing
+    pure $
+      if ok then Just
+        { implementations: Map.fromFoldable impls, exportedDicts: Map.fromFoldable dicts }
+      else Nothing
   where
-  readN wr remaining acc
+  readImpls wr remaining acc
     | remaining <= 0 = pure acc
     | otherwise = do
         qi <- readQualIdent wr.r
         an <- readAnalysis wr.r
         impl <- readExternImpl wr
-        readN wr (remaining - 1) (Array.snoc acc (Tuple qi (Tuple an impl)))
+        readImpls wr (remaining - 1) (Array.snoc acc (Tuple qi (Tuple an impl)))
+  readDicts wr remaining acc
+    | remaining <= 0 = pure acc
+    | otherwise = do
+        qi <- readQualIdent wr.r
+        dict <- readStaticDict wr
+        readDicts wr (remaining - 1) (Array.snoc acc (Tuple qi dict))

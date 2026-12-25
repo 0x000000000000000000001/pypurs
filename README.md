@@ -132,29 +132,29 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 
 ### Runtime
 
-**1.46x faster** than hand-written FP-style Python FFI (`1376.97 ms` vs `2010.03 ms` across 148 Stable matched benchmarks), and within `1.53x` of hand-written imperative Python FFI (`899.76 ms`).
+**3.18x faster** than hand-written FP-style Python FFI (`1504.66 ms` vs `4786.13 ms` across all 151 Stable benchmarks), and within `1.14x` of hand-written imperative Python FFI (`1318.83 ms`), while beating imperative Python FFI across the 150 in-process benchmarks (`808.68 ms` vs `896.93 ms`).
 
-![Runtime comparison on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) across 148 Stable tests (lower is better)](docs/assets/bench-runtime.svg?v=632fc11a)
+![Runtime comparison on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) across 151 Stable tests (lower is better)](docs/assets/bench-runtime.svg?v=9fc857a4)
 
-![Runtime comparison ratio vs C (-O3) on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)](docs/assets/bench-runtime-ratio-c.svg?v=2778a4d6)
+![Runtime comparison ratio vs C (-O3) on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)](docs/assets/bench-runtime-ratio-c.svg?v=b1e25389)
 
-![Runtime comparison ratio vs purs JS on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)](docs/assets/bench-runtime-ratio-js.svg?v=e981d821)
+![Runtime comparison ratio vs purs JS on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)](docs/assets/bench-runtime-ratio-js.svg?v=4d5b7cd0)
 
-<sub>Source table: [150 Python benchmarks](https://github.com/0x000000000000000000001/polypurs#python)<br>Related table: [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/polypurs#extended-results) (`Aff Operations` at `1.06x` /JS, `STArray Operations` at `0.50x` /JS)</sub>
+<sub>Source table: [153 Python benchmarks](https://github.com/0x000000000000000000001/polypurs#python)<br>Related table: [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/polypurs#extended-results) (`Aff Operations` at `0.99x` /JS, `STArray Operations` at `0.45x` /JS)</sub>
 
 ### Compilation
 
-**9.84x faster** in `--dev` (`4.90 s`) and **4.47x faster** in Release (`10.79 s`) than `purs → JS` (`48.21 s`) on [`b8x`](https://github.com/0x000000000000000000001/b8x.pub) (2,711 workspace modules, 1,287 reachable from `Test.Main`, cold + 3 single-file incremental edits).
+**14.31x faster** in `--dev` (`3.37 s`) and **5.94x faster** in Release (`8.12 s`) than `purs → JS` (`48.21 s`) on [`b8x`](https://github.com/0x000000000000000000001/b8x.pub) (2,711 workspace modules, 1,287 reachable from `Test.Main`, cold + 3 single-file incremental edits), faster in Release than [Iris](https://github.com/purefunctor/purescript-iris) (`9.79 s`).
 
-![End-to-end b8x compilation: PS to IR (mu), Python (pypurs), and JS (iris, purs) across 2,711 modules (lower is better)](docs/assets/bench-b8x.svg?v=ead6a42a)
+![End-to-end b8x compilation: PS to IR (mu), Python (pypurs), and JS (iris, purs) across 2,711 modules (lower is better)](docs/assets/bench-b8x.svg?v=a2ff053d)
 
-![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=f7136828)
+![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=edf70e76)
 
-**Incremental rebuilds (combined total of 3 single-file edit scenarios: entry literal, entry structural export, and shared utility):** `0.41 s` in `--dev` (**54x faster** than `purs`, **17x faster** than [Iris](https://github.com/purefunctor/purescript-iris)) and `3.80 s` in Release.
+**Incremental rebuilds (combined total of 3 single-file edit scenarios: entry literal, entry structural export, and shared utility):** `0.39 s` in `--dev` (**57x faster** than `purs`, **18x faster** than [Iris](https://github.com/purefunctor/purescript-iris)) and `3.95 s` in Release.
 
-![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc.svg?v=5358e28a)
+![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc.svg?v=d1e9ef6f)
 
-![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=bf44a477)
+![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=a40f3291)
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust vs Python vs Multi-tier (`octopurs`)](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-vs-python-vs-multi-tier-octopurs-end-to-end-compilation-2711-modules-testmain)<br>Related table: [10 projects cold (JS host vs Rust native)](https://github.com/0x000000000000000000001/polypurs#-to-python)</sub>
 
@@ -169,9 +169,9 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 Python dominates AI, machine learning, data engineering, scientific computing, and automation, yet large Python codebases still suffer from dynamic runtime surprises, fragile refactors, and ad-hoc state management. `pypurs` brings PureScript's algebraic types and sound inference directly onto Python 3.12+ with zero friction:
 
 - **Direct access to Python's AI/ML & native ecosystem**: keep business rules, pipelines, and ADTs in sound PureScript while calling NumPy, PyTorch, Polars, or CUDA kernels zero-copy through `memoryview` and thin `.py` FFI (releasing the GIL inside native kernels).
-- **Clean, optimized Python 3.12+ codegen**: tuple ADT ABI with zero class overhead, zero-IIFE statement hoisting, direct `while True:` TCO loops, `Maybe` deforestation, copy-once in-place TCO record updates, and `ruff`-clean output that beats hand-written FP Python by `1.46x`.
+- **Clean, optimized Python 3.12+ codegen**: tuple ADT ABI with zero class overhead, full typed TAST optimization passes, closed-region scalar lowering, guarded Int32 range arithmetic, direct `while True:` TCO loops, `Maybe` deforestation, copy-once in-place TCO record updates, and `ruff`-clean output that beats hand-written FP Python by `3.18x` across 151 Stable benchmarks.
 - **Native `asyncio` behind `Aff`**: `Effect.Aff` maps directly onto Python's standard library `asyncio` event loop with cooperative fiber cancellation (`asyncio.CancelledError`) and graceful `SIGTERM` shutdown, with zero PyPI dependencies.
-- **Fast incremental compilation and flexible deploys**: modular binary cache v3 with early cutoff, targeted `.pyc` invalidation, `--dev --watch` rebuilds in `~0.14 s` on 2,711 modules, and modular or single-file `--bundle-only` output.
+- **Fast incremental compilation and flexible deploys**: parallel modular codegen, binary cache v4 with early cutoff, targeted `.pyc` invalidation, `--dev --watch` rebuilds in `~0.12 s` on 2,711 modules, and modular or single-file `--bundle-only` output.
 - **Ergonomic, idiomatic Python 3.12+ FFI**: bind ordinary `def`, `async def`, PEP 695 generic functions, and `@pypurs_export` directly, with no `$exports` or callback boilerplate.
 - **Zero Node.js, zero npm, zero `purs`**: just `pypurs` and Python `3.12+`.
 - **Production-ready (`v1.0.0`)**: validated across 322/322 upstream PureScript passing fixtures, multi-type optimization tests, 58/58 `pypurs-*` library suites, a runnable HTTP + SQLite API, a 1,228-module self-compile corpus, and the 2,711-module `b8x` workspace with JS == Native byte-for-byte output identity ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).

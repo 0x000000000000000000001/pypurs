@@ -1,5 +1,6 @@
--- | Parallel & incremental build driver backed by PBO's parallel builder
--- | and observation-driven modular disk cache v2 with early cutoff.
+-- | Parallel & incremental build driver backed by PBO's parallel builder,
+-- | a DAG-aware parallel codegen/emission pool, and observation-driven disk cache v2
+-- | with eager early-cutoff publishing.
 module Main.Generate
   ( generate
   ) where
@@ -8,69 +9,51 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
+import Data.Foldable (foldM, for_)
 import Data.List (List(..))
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Newtype (unwrap)
+import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Aff, attempt, throwError)
+import Effect.Aff (Aff, attempt, runAff_, throwError)
 import Effect.Class (liftEffect)
 import Effect.Exception (error, message, throwException)
 import Effect.Ref as Ref
 import Main.Generate.Emit
   ( GenerateConfig
   , ModuleOutcome
-  , emitModulePy
   , emitSharedOutputs
   , foreignOutputSha
   , makeBuildOptions
   , makeScheduler
   , restoreModularPy
   )
+import Main.Generate.Worker (TranslatedFresh, earlierOwners, emitTranslated, translateAndPublish)
 import Main.Options (EmissionMode(..), pypursVersion)
 import Pypurs.Build.CacheBin as Bin
-import Pypurs.Build.CacheWire
-  ( ReadArity
-  , ReadOwnerHash
-  , ctorsToRecords
-  , encodeAndHashImplSection
-  , encodeFnConv
-  , hashCtorRecords
-  )
 import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.ModuleCache as ModuleCache
-import Pypurs.Build.ModuleCache.Validate (collectExternalOwners)
 import Pypurs.Build.Parallel as Parallel
 import Pypurs.Build.Profile as Profile
-import Pypurs.CodeGen.Convert
-  ( CtorMetaMap
-  , FnArityMap
-  , codegenModule
-  , defaultCodegenOptions
-  , extractModuleCtors
-  )
 import Pypurs.Foreign.Scan (PyFfiFileInfo, scanPyFfi)
-import Pypurs.PyPass.Pipeline as PyPass
-import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile)
-import PureScript.Backend.Optimizer.Convert (BackendModule)
-import PureScript.Backend.Optimizer.CoreFn
-  ( Ident(..)
-  , Module(..)
-  , ModuleName
-  , Qualified(..)
-  , importName
+import PureScript.Backend.Optimizer.Builder
+  ( JobScheduler
+  , buildModulesParallelWithBindingLookupAndProfile
   )
+import PureScript.Backend.Optimizer.Convert (BackendModule)
+import PureScript.Backend.Optimizer.CoreFn (Module(..), ModuleName, importName)
 import PureScript.Backend.Optimizer.Observation as Observation
 import PureScript.Backend.Optimizer.Semantics (OptimizationProfile(..))
 
 data PendingItem
   = PendingRestored ModuleCache.LoadedEntry
-  | PendingFresh ModuleOutcome
+  | PendingFresh (Parallel.Future ModuleOutcome)
 
 generate :: GenerateConfig -> Aff Unit
 generate cfg = do
@@ -109,6 +92,7 @@ prepareSession cfg emitModular emitBundle = Profile.measureEffect cfg.profile "c
     , devMode: cfg.options.devMode
     , directivesHash: cfg.directivesHash
     , baseDirectives: cfg.directives
+    , pureFfiHash: cfg.pureFfiHash
     }
     inputs
   where
@@ -155,33 +139,46 @@ runCachedAttempt
   -> Boolean
   -> Aff Unit
 runCachedAttempt cfg session ffiInfos emitModular emitBundle = do
-  let
-    jobs = max 1 cfg.jobs
-    optProfile = if cfg.options.devMode then Dev else Release
+  let jobs = max 1 cfg.jobs
+  let optProfile = if cfg.options.devMode then Dev else Release
   preloaded <- liftEffect $
     Profile.measureEffect cfg.profile "cache.load" "" (ModuleCache.preloadBuild jobs session)
+  let
+    needed =
+      Set.fromFoldable (Array.concat (Array.fromFoldable (Map.values preloaded.schedulingHints)))
   pboPool <- liftEffect $ Parallel.newJobPool jobs
+  trPool <- liftEffect $ Parallel.newJobPool jobs
+  trMap <- liftEffect Parallel.newFutureMap
+  cgFutures <- liftEffect Bin.newOwnerStore
   pendingRef <- liftEffect $ Ref.new (Nil :: List PendingItem)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
   let
-    scheduler = makeScheduler cfg pboPool
+    scheduler = makeCachedScheduler cfg session preloaded ffiInfos needed emitModular emitBundle
+      pboPool
+      trPool
+      trMap
+      cgFutures
     observer =
-      { onSkipModule: \buildEnv (Module m) view ->
-          liftEffect $ ModuleCache.validateCandidate session preloaded buildEnv.moduleIndex m.name
-            view
+      { onSkipModule: \env (Module m) view ->
+          liftEffect $ ModuleCache.validateCandidate session preloaded env.moduleIndex m.name view
       , onReads: \_ (Module m) reads ->
           liftEffect $ Ref.modify_ (Map.insert (unwrap m.name) reads) readsRef
       }
-    onReuse _ _ backendMod = liftEffect do
-      let name = unwrap backendMod.name
-      Profile.restoredModule cfg.profile name
-      case Map.lookup name preloaded.loaded of
+    onReuse _ _ bMod = liftEffect do
+      Profile.restoredModule cfg.profile (unwrap bMod.name)
+      case Map.lookup (unwrap bMod.name) preloaded.loaded of
         Just entry -> Ref.modify_ (Cons (PendingRestored entry)) pendingRef
-        Nothing -> throwException (error ("Missing module cache entry for " <> name))
-    onCodegen _ _ backendMod _ = liftEffect do
-      outcome <- translateFreshCached cfg session preloaded ffiInfos emitModular emitBundle
-        backendMod
-      Ref.modify_ (Cons (PendingFresh outcome)) pendingRef
+        Nothing -> throwException (error ("Missing module cache entry for " <> unwrap bMod.name))
+    onCodegen env _ bMod _ = liftEffect do
+      fut <- Parallel.takeOrSpawnFuture trPool trMap env.moduleIndex \_ -> do
+        tr <- translateAndPublish cfg (Just preloaded) preloaded.ownerExports cgFutures
+          session.indexByName
+          env.moduleIndex
+          ffiInfos
+          bMod
+        emitTranslated cfg (Just { session, preloaded }) emitModular emitBundle tr
+      Bin.putOwner cgFutures (unwrap bMod.name) fut
+      Ref.modify_ (Cons (PendingFresh fut)) pendingRef
   buildModulesParallelWithBindingLookupAndProfile optProfile Nothing preloaded.restoredHeaders
     preloaded.schedulingHints
     cfg.prepareFresh
@@ -194,85 +191,76 @@ runCachedAttempt cfg session ffiInfos emitModular emitBundle = do
   liftEffect $ finalizeCachedBuild cfg session preloaded emitModular emitBundle jobs pendingRef
     readsRef
 
-translateFreshCached
+makeCachedScheduler
   :: GenerateConfig
   -> ModuleCache.CacheSession
   -> ModuleCache.PreloadedBuild
   -> Map ModuleName PyFfiFileInfo
+  -> Set String
   -> Boolean
   -> Boolean
-  -> BackendModule
-  -> Effect ModuleOutcome
-translateFreshCached cfg session preloaded ffiInfos emitModular emitBundle backendMod = do
-  let modName = backendMod.name
-  let name = unwrap modName
-  let extOwners = Array.fromFoldable (collectExternalOwners modName backendMod)
-  depInfo <- gatherOwnerExports preloaded.ownerExports extOwners
-  let mbFfiInfo = Map.lookup modName ffiInfos
-  let mbForeignSrc = Map.lookup modName cfg.foreignMap
-  let cgOpts = defaultCodegenOptions { devMode = cfg.options.devMode }
-  cgRes <- Profile.measurePure cfg.profile "translate" name \_ ->
-    codegenModule cgOpts depInfo.ctors depInfo.arities mbFfiInfo backendMod
-  let pyMod = PyPass.runPyPasses cfg.options.devMode cgRes.pyModule
-  let modCtors = extractModuleCtors backendMod
-  let ctorsHash = hashCtorRecords (ctorsToRecords modCtors)
-  encImpl <- encodeAndHashImplSection backendMod.implementations
-  ModuleCache.publishOwner preloaded.live preloaded.ownerExports name encImpl.implHashes modCtors
-    ctorsHash
-    cgRes.arities
-  emitted <- emitModulePy cfg (Just { session, preloaded }) emitModular emitBundle pyMod
-    mbForeignSrc
-  pure
-    { name
-    , runtimeHelpers: pyMod.runtimeHelpers
-    , bundleBlock: emitted.bundleBlock
-    , freshSave: Just
-        { name
-        , backend: backendMod
-        , ctors: modCtors
-        , arities: cgRes.arities
-        , runtimeHelpers: Array.fromFoldable pyMod.runtimeHelpers
-        , hasForeign: isJust mbForeignSrc
-        , foreignSha: maybe "" foreignOutputSha mbForeignSrc
-        , modularPy: emitted.modularPy
-        , modularSha: emitted.modularSha
-        , bundleBlock: emitted.bundleBlock
-        , encodedImpl: Just encImpl
-        , reads: Nothing
-        , readArities: depInfo.readArities
-        , readCtors: depInfo.readCtors
-        }
-    }
+  -> Parallel.JobPool
+  -> Parallel.JobPool
+  -> Parallel.FutureMap ModuleOutcome
+  -> Bin.OwnerStore (Parallel.Future ModuleOutcome)
+  -> JobScheduler Aff
+makeCachedScheduler
+  cfg
+  session
+  preloaded
+  ffiInfos
+  needed
+  emitModular
+  emitBundle
+  pboPool
+  trPool
+  trMap
+  cgFutures =
+  { fork: \task -> liftEffect $ Parallel.forkRaw pboPool $ runAff_
+      ( case _ of
+          Left err -> Parallel.failJob pboPool (message err)
+          Right job -> do
+            when (Profile.enabled cfg.profile && not job.cached) $
+              Profile.recordOptimization cfg.profile (unwrap job.backendMod.name) job.attemptMillis
+            when
+              ( not job.cached && Set.isEmpty job.pendingDeps
+                  && Set.member (unwrap job.backendMod.name) needed
+              )
+              do
+                mbTr <- tryEagerTranslateAndPublish cfg preloaded ffiInfos cgFutures session
+                  job.index
+                  job.backendMod
+                for_ mbTr \tr -> do
+                  fut <- Parallel.spawnFuture trPool \_ ->
+                    emitTranslated cfg (Just { session, preloaded }) emitModular emitBundle tr
+                  Parallel.putFuture trMap job.index fut
+            Parallel.completeJob pboPool job
+      )
+      (task unit)
+  , await: liftEffect $ Parallel.awaitJob pboPool
+  }
 
-gatherOwnerExports
-  :: Bin.OwnerStore ModuleCache.OwnerExports
-  -> Array String
-  -> Effect
-       { ctors :: CtorMetaMap
-       , arities :: FnArityMap
-       , readArities :: Array ReadArity
-       , readCtors :: Array ReadOwnerHash
-       }
-gatherOwnerExports store owners = go 0 Map.empty Map.empty [] []
-  where
-  n = Array.length owners
-  go i ctors arities rAr rCt
-    | i >= n = pure { ctors, arities, readArities: rAr, readCtors: rCt }
-    | otherwise = case Array.index owners i of
-        Nothing -> pure { ctors, arities, readArities: rAr, readCtors: rCt }
-        Just owner -> Bin.getOwner store owner >>= case _ of
-          Nothing -> go (i + 1) ctors arities rAr rCt
-          Just ex ->
-            let
-              arList = map
-                ( \(Tuple (Qualified _ (Ident k)) conv) ->
-                    { owner, key: k, expected: Just (encodeFnConv conv) }
-                )
-                (Map.toUnfoldable ex.arities :: Array _)
-              ctRec = { owner, expectedHash: ex.ctorsHash }
-            in
-              go (i + 1) (Map.union ex.ctors ctors) (Map.union ex.arities arities) (rAr <> arList)
-                (Array.snoc rCt ctRec)
+tryEagerTranslateAndPublish
+  :: GenerateConfig
+  -> ModuleCache.PreloadedBuild
+  -> Map ModuleName PyFfiFileInfo
+  -> Bin.OwnerStore (Parallel.Future ModuleOutcome)
+  -> ModuleCache.CacheSession
+  -> Int
+  -> BackendModule
+  -> Effect (Maybe TranslatedFresh)
+tryEagerTranslateAndPublish cfg preloaded ffiInfos cgFutures session curIdx backendMod = do
+  let extOwners = earlierOwners session.indexByName curIdx backendMod
+  ready <- foldM
+    (\ok o -> if ok then isJust <$> Bin.getOwner preloaded.ownerExports o else pure false)
+    true
+    extOwners
+  if not ready then pure Nothing
+  else Just <$>
+    translateAndPublish cfg (Just preloaded) preloaded.ownerExports cgFutures session.indexByName
+      curIdx
+      ffiInfos
+      backendMod
 
 finalizeCachedBuild
   :: GenerateConfig
@@ -330,7 +318,8 @@ finalizeItem cfg session preloaded emitModular emitBundle readsMap = case _ of
         , bundleBlock: cachedPy.bundleBlock
         , freshSave: Nothing
         }
-  PendingFresh outcome ->
+  PendingFresh fut -> do
+    outcome <- Parallel.awaitFuture fut
     pure $ outcome
       { freshSave = map (\fs -> fs { reads = Map.lookup outcome.name readsMap }) outcome.freshSave }
 
@@ -339,35 +328,25 @@ generateUncached
 generateUncached cfg ffiInfos emitModular emitBundle = do
   let jobs = max 1 cfg.jobs
   let optProfile = if cfg.options.devMode then Dev else Release
+  let
+    indexByName = Map.fromFoldable $
+      Array.mapWithIndex (\i (Module m) -> Tuple (unwrap m.name) i) (Array.fromFoldable cfg.modules)
   pboPool <- liftEffect $ Parallel.newJobPool jobs
-  ctorsRef <- liftEffect $ Ref.new (Map.empty :: CtorMetaMap)
-  aritiesRef <- liftEffect $ Ref.new (Map.empty :: FnArityMap)
-  outcomesRef <- liftEffect $ Ref.new (Nil :: List ModuleOutcome)
+  trPool <- liftEffect $ Parallel.newJobPool jobs
+  ownerExports <- liftEffect Bin.newOwnerStore
+  cgFutures <- liftEffect Bin.newOwnerStore
+  futsRef <- liftEffect $ Ref.new (Nil :: List (Parallel.Future ModuleOutcome))
   let
     scheduler = makeScheduler cfg pboPool
-    onCodegen _ _ backendMod _ = liftEffect do
-      prevCtors <- Ref.read ctorsRef
-      prevArities <- Ref.read aritiesRef
-      let modName = backendMod.name
-      let name = unwrap modName
-      let mbFfiInfo = Map.lookup modName ffiInfos
-      let mbForeignSrc = Map.lookup modName cfg.foreignMap
-      let cgOpts = defaultCodegenOptions { devMode = cfg.options.devMode }
-      cgRes <- Profile.measurePure cfg.profile "translate" name \_ ->
-        codegenModule cgOpts prevCtors prevArities mbFfiInfo backendMod
-      let pyMod = PyPass.runPyPasses cfg.options.devMode cgRes.pyModule
-      Ref.write (Map.union (extractModuleCtors backendMod) prevCtors) ctorsRef
-      Ref.write (Map.union cgRes.arities prevArities) aritiesRef
-      emitted <- emitModulePy cfg Nothing emitModular emitBundle pyMod mbForeignSrc
-      Ref.modify_
-        ( Cons
-            { name
-            , runtimeHelpers: pyMod.runtimeHelpers
-            , bundleBlock: emitted.bundleBlock
-            , freshSave: Nothing
-            }
-        )
-        outcomesRef
+    onCodegen buildEnv _ backendMod _ = liftEffect do
+      fut <- Parallel.spawnFuture trPool \_ -> do
+        tr <- translateAndPublish cfg Nothing ownerExports cgFutures indexByName
+          buildEnv.moduleIndex
+          ffiInfos
+          backendMod
+        emitTranslated cfg Nothing emitModular emitBundle tr
+      Bin.putOwner cgFutures (unwrap backendMod.name) fut
+      Ref.modify_ (Cons fut) futsRef
   buildModulesParallelWithBindingLookupAndProfile optProfile Nothing Map.empty Map.empty pure
     Nothing
     Nothing
@@ -376,5 +355,6 @@ generateUncached cfg ffiInfos emitModular emitBundle = do
     (makeBuildOptions cfg onCodegen)
     cfg.modules
   liftEffect do
-    outcomes <- Array.reverse <<< Array.fromFoldable <$> Ref.read outcomesRef
+    futs <- Array.reverse <<< Array.fromFoldable <$> Ref.read futsRef
+    outcomes <- Parallel.parMapEffect jobs Parallel.awaitFuture futs
     emitSharedOutputs cfg.profile cfg.options cfg.targetMains emitModular emitBundle outcomes

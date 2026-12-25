@@ -49,6 +49,11 @@ import Pypurs.CodeGen.Convert.Local
   , isLazyBinding
   ) as LocalReExport
 import Pypurs.CodeGen.Convert.Loops (tryEmitEffectLoop)
+import Pypurs.CodeGen.Convert.TailRec
+  ( tryEmitDirectTailRec
+  , tryEmitTailRecBind
+  , tryEmitTailRecLet
+  )
 import Pypurs.CodeGen.Intrinsics as Intrinsics
 import Pypurs.CodeGen.Convert.Tco
   ( codegenTcoJump
@@ -81,10 +86,13 @@ codegenBlockStatements cb = go []
     Branch branches fallback ->
       acc <> codegenBranches cb mode env (NonEmptyArray.toArray branches) fallback
     EffectBind ident lvl eff body | mode.effect ->
-      let
-        Tuple effStmts env1 = emitEffectStep codegenBlockStatements cb env eff ident lvl
-      in
-        go (acc <> effStmts) mode env1 body
+      case tryEmitTailRecBind { block: cb, emitBlock: codegenBlockStatements } mode env tcoExpr of
+        Just tailRecStmts -> acc <> tailRecStmts
+        Nothing ->
+          let
+            Tuple effStmts env1 = emitEffectStep codegenBlockStatements cb env eff ident lvl
+          in
+            go (acc <> effStmts) mode env1 body
     EffectPure a | mode.effect ->
       emitReturn cb acc mode env a
     EffectDefer a | mode.effect ->
@@ -136,6 +144,14 @@ stepApp cb _go acc mode env curMod tcoExpr fn args
         fn
         (NonEmptyArray.toArray args) =
       acc <> loopStmts
+  | mode.effect
+  , Just trStmts <-
+      tryEmitDirectTailRec { block: cb, emitBlock: codegenBlockStatements }
+        mode
+        env
+        fn
+        (NonEmptyArray.toArray args) =
+      acc <> trStmts
   | mode.effect
   , Just { worker, arity } <- lookupEffectWorker env fn
   , Array.length (NonEmptyArray.toArray args) == arity =
@@ -209,7 +225,13 @@ stepLetRecNonTco cb go acc mode env curMod lvl bindings body =
     resStrict = freshBindingGroup RefStrict lvl resLazy.accum part.yes
     origStrictIds = map (\(Tuple origId _) -> origId) part.yes
     classifiedStrict = Array.zipWith
-      (\origId (Tuple freshId ex) -> { origId, freshId, ex, conv: classifyFn ex })
+      ( \origId (Tuple freshId ex) ->
+          { origId
+          , freshId
+          , ex
+          , conv: classifyFn resStrict.accum (Just (CodegenLocal (Just origId) lvl)) ex
+          }
+      )
       origStrictIds
       resStrict.value
     envReg = foldl
@@ -263,6 +285,18 @@ stepLet cb go acc mode env role ident lvl binding body =
           { name: PyUserIdent joinId, params: pyParams, body: ensureNonEmpty joinBody }
       in
         go (Array.snoc acc joinDef) (pushTcoJoin (Tuple ident lvl) mode) env1 body
+    Nothing
+      | mode.effect
+      , Just trStmts <-
+          tryEmitTailRecLet { block: cb, emitBlock: codegenBlockStatements } mode env lvl binding
+            body ->
+          acc <> trStmts
+    Nothing
+      | mode.effect
+      , Just trStmts <-
+          tryEmitTailRecBind { block: cb, emitBlock: codegenBlockStatements } mode env
+            (TcoExpr mempty (Let ident lvl binding body)) ->
+          acc <> trStmts
     Nothing
       | mode.effect
       , TcoExpr _ (EffectBind outId outLvl (TcoExpr _ (Local refId refLvl)) rest) <- body

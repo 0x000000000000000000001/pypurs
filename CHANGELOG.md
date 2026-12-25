@@ -5,6 +5,32 @@ All notable changes to `pypurs` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Full typed-IR (`Pypurs.TastPass.*`) optimization pipeline (27 modules, 10 architectural layers):**
+  - Cross-module `StaticDicts` propagation in modular binary cache v4 (`Pypurs.Build.ModuleCache`), pure-FFI metadata (`Pypurs.Foreign.PureFfi`), dictionary specialization, monad/fold/stream deforestation, mutual-recursion TCO lowering, and topological tuple compaction.
+- **Closed-region lowering & new `PyPass` passes:**
+  - `Pypurs.CodeGen.ClosedRegion` for flat scalar lowering of closed PureScript sub-expressions without closure allocation.
+  - `Pypurs.PyPass.Int32Range` and `Int32Range.Guard` for sound guarded Int32 wrapping (avoiding 3-bigint heap allocations on CPython 3.13) and IEEE-754-exact pure ternary-assignment CSE.
+  - `Pypurs.PyPass.InlineLeaf`, `Pypurs.PyPass.SubscriptCse`, `Pypurs.PyPass.Peephole`, and `Pypurs.PyPass.TcoRecordOpt.NestedState`.
+  - Direct stdlib intrinsics for `Data.Traversable.traverseArrayImpl`, `Data.Array` loops, `Control.Monad.Rec.Class.tailRecM`, `Data.String.CodePoints`, and 3-way `Ord` compare/`min`/`max` fusion.
+- **Parallel codegen & early cutoff:**
+  - Multi-threaded worker pool (`Main.Generate.Worker`) across independent modules, cutting cold and incremental compilation times on both Release and `--dev`.
+- **Complete `polypurs` Python coverage (`153/153` across all 3 columns):**
+  - Stabilized all 3 diagnostic suites (`ArrayIndexing`, `JsonDecoding`, `JsonTypedAst`) across pure PureScript, FP Python FFI, and imperative Python FFI (151 Stable + 2 WIP, zero empty cells, 100% exact oracles and SHA-256 fingerprints).
+
+### Changed
+
+- **Runtime performance (Apple M4 Pro, CPython 3.13):**
+  - 150 in-process benchmarks dropped from `1,419.26 ms` to **`808.68 ms`** (`-43.0%`), beating hand-written imperative Python FFI (`896.93 ms`) and `2.57x` ahead of hand-written FP Python FFI (`2,082.29 ms`).
+  - Full 151 Stable suite (including the 3 diagnostic suites): **`1,504.66 ms`** (`3.18x` faster than FP Python FFI `4,786.13 ms`, within `1.14x` of imperative Python FFI `1,318.83 ms`).
+- **Compilation speed (Apple M4 Pro, Rust native binary):**
+  - `b8x` (2,711 modules, cold + 3 incremental edits): Release dropped from `10.79 s` to **`8.12 s`** (`-24.7%`, faster than `iris` `9.79 s`); `--dev` dropped from `4.90 s` to **`3.37 s`** (`-31.2%`).
+  - 10 cold projects: Release dropped from `14.50 s` to **`10.90 s`** (`-24.8%`); `--dev` dropped from `9.64 s` to **`6.57 s`** (`-31.9%`).
+- **`pypurs-exceptions`:** lazy traceback formatting and idiomatic uncurried FFI (`f1a9b4a`).
+
 ## [1.0.0] - 2026-12-24
 
 ### Added
