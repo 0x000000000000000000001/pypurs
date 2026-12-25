@@ -12,3 +12,4 @@ Every pass in `Pypurs.PyPass.Pipeline` is a pure `PyAst -> PyAst` transformation
    - `ThunkFusion`: fuses counted nested 0-argument thunk chains across any type into a flat iterative loop (guarded `n >= 0`).
    - `tryAdditiveCountLoop`: hoists redundant per-iteration Int32 masking out of additive counted TCO loops.
 7. **`DeadLocal`:** removes dead local assignments whose values are never read and have no side effects.
+8. **`FlattenDeepExpr`:** mandatory correctness pass (runs in both Release and `--dev`) that hoists sub-expressions whenever delimiter nesting exceeds a safe threshold (`60`, well below CPython's hard `MAXLEVEL = 200` parser limit) while preserving left-to-right strict evaluation order, short-circuit `and`/`or`/ternary laziness, and lexical closures.

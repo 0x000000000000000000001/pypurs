@@ -187,3 +187,150 @@ main = do
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('FlattenDeepExpr prevents CPython MAXLEVEL SyntaxError in Release and --dev while preserving order and laziness', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-deep-expr-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'spago.yaml'),
+      `package:
+  name: deep-expr-test
+  dependencies:
+    - console
+    - effect
+    - prelude
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    prelude:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-prelude'))}
+    effect:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-effect'))}
+    console:
+      path: ${JSON.stringify(path.join(libRoot, 'pypurs-console'))}
+`,
+    );
+
+    const depth = 240;
+    let deepInt = 'x';
+    let deepRec = '{ n: x, s: "" }';
+    let deepAnd = 'opaqueBool true';
+    for (let i = 0; i < depth; i += 1) {
+      deepInt = `(stepInt ${deepInt})`;
+      deepRec = `(stepRec ${deepRec})`;
+      deepAnd = `(checkTrue (x + ${i}) && ${deepAnd})`;
+    }
+
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.purs'),
+      `module Main where
+
+import Prelude
+import Effect (Effect)
+import Effect.Console (log)
+
+foreign import stepInt :: Int -> Int
+foreign import stepRec :: { n :: Int, s :: String } -> { n :: Int, s :: String }
+foreign import checkTrue :: Int -> Boolean
+foreign import opaqueBool :: Boolean -> Boolean
+foreign import opaqueZero :: Unit -> Int
+foreign import bumpLog :: String -> Int -> Int
+foreign import readOrder :: Unit -> String
+foreign import boom :: Int -> Boolean
+
+pairSum :: Int -> Int -> Int
+pairSum a b = a + b
+
+runAll :: Int -> { line1 :: String, line2 :: String }
+runAll x =
+  let
+    n = ${deepInt}
+    r = ${deepRec}
+    ordered = pairSum (bumpLog "first" (x + 10)) (bumpLog "second" ${deepInt})
+    allTrue = ${deepAnd}
+    lazyAnd = if opaqueBool false then (boom (x + 1) || ${deepAnd}) else false
+    lazyOr = if opaqueBool true then true else (boom (x + 2) && ${deepAnd})
+    lazyIf = if opaqueBool true then 7 else (if ${deepAnd} && boom (x + 3) then 1 else 2)
+  in
+    { line1: "n=" <> show n <> " rec=" <> show r.n <> ":" <> r.s <> " ord=" <> show ordered <> ":" <> readOrder unit
+    , line2: "lazy=" <> show allTrue <> "," <> show lazyAnd <> "," <> show lazyOr <> "," <> show lazyIf
+    }
+
+main :: Effect Unit
+main = do
+  let res = runAll (opaqueZero unit)
+  log res.line1
+  log res.line2
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.py'),
+      `_log = []
+
+def stepInt(x: int) -> int:
+    return x + 1
+
+def stepRec(r: dict) -> dict:
+    return {"n": r["n"] + 1, "s": "ok" if r["n"] == 0 else r["s"]}
+
+def checkTrue(i: int) -> bool:
+    return i >= 0
+
+def opaqueBool(b: bool) -> bool:
+    return b
+
+def opaqueZero(_u) -> int:
+    return 0
+
+def bumpLog(tag: str, val: int) -> int:
+    _log.append(tag)
+    return val
+
+def readOrder(_u) -> str:
+    return ",".join(_log)
+
+def boom(_x: int) -> bool:
+    raise RuntimeError("short-circuit branch should never run")
+`,
+    );
+
+    execFileSync('npx', ['spago', 'fetch'], {
+      cwd: dir,
+      stdio: 'pipe',
+      env: { ...process.env, PATH: `${path.join(root, 'node_modules/.bin')}:${process.env.PATH}` },
+    });
+
+    const expected = 'n=240 rec=240:ok ord=250:first,second\nlazy=true,false,true,7';
+
+    for (const [label, extra] of [
+      ['release', ['--bundle']],
+      ['dev', ['--dev', '--bundle']],
+    ]) {
+      const outDir = path.join(dir, `output-${label}`);
+      execFileSync(
+        'node',
+        ['--stack-size=4096', jsBin, '--main', 'Main', '--output', outDir, '--quiet', ...extra],
+        { cwd: dir },
+      );
+      const genMain = fs.readFileSync(path.join(outDir, '_ps', 'm_Main.py'), 'utf8');
+      assert.match(genMain, /_fl_/, `FlattenDeepExpr should hoist deep chains in ${label}`);
+      for (const py of pythons) {
+        execFileSync(py, ['-m', 'py_compile', path.join(outDir, '_ps', 'm_Main.py')], { cwd: dir });
+        const modOut = execFileSync(py, [path.join(outDir, 'Main', 'main.py')], {
+          cwd: dir,
+          encoding: 'utf8',
+        }).trim();
+        assert.equal(modOut, expected, `${label} modular mismatch on ${py}`);
+        const bunOut = execFileSync(py, [path.join(outDir, 'Main', 'main.bundle.py')], {
+          cwd: dir,
+          encoding: 'utf8',
+        }).trim();
+        assert.equal(bunOut, expected, `${label} bundle mismatch on ${py}`);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

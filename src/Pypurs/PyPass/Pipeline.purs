@@ -1,10 +1,11 @@
--- | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `DeadLocal`).
+-- | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `DeadLocal` -> `FlattenDeepExpr`).
 module Pypurs.PyPass.Pipeline
   ( runPyPasses
   ) where
 
 import Pypurs.PyAst (PyModule)
 import Pypurs.PyPass.DeadLocal as DeadLocal
+import Pypurs.PyPass.FlattenDeepExpr as FlattenDeepExpr
 import Pypurs.PyPass.FreezeLoopCaptures as FreezeLoopCaptures
 import Pypurs.PyPass.LambdaLift as LambdaLift
 import Pypurs.PyPass.LoopOpt as LoopOpt
@@ -22,5 +23,6 @@ runPyPasses devMode mod =
     loopOpt =
       if devMode then frozen else TcoRecordOpt.optimizeModule (LoopOpt.optimizeModule frozen)
     lifted = LambdaLift.liftModule loopOpt
+    cleaned = if devMode then lifted else DeadLocal.cleanModule lifted
   in
-    if devMode then lifted else DeadLocal.cleanModule lifted
+    FlattenDeepExpr.flattenModule cleaned

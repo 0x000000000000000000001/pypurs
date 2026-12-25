@@ -1,6 +1,6 @@
 # Source map
 
-Generated from module headers by `npm run docs:source-map` (69 modules across 9 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
+Generated from module headers by `npm run docs:source-map` (70 modules across 9 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
 
 ## Layers
 
@@ -12,7 +12,7 @@ Generated from module headers by `npm run docs:source-map` (69 modules across 9 
 | [Frontend](#frontend) | `Pypurs.Frontend.*` | 12 | Embedded `mu` compiler coordination, typed-module bridging, host capabilities, and Spago workspace source resolution. |
 | [Foreign Function Interface](#foreign-function-interface) | `Pypurs.Foreign.*` | 3 | Idiomatic Python FFI scanning, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution. |
 | [Code Generation](#code-generation) | `Pypurs.CodeGen.*` | 13 | TAST-to-Python lowering, TCO loop synthesis, binding groups, primitive/Int32/string/array/ST intrinsics, and direct Effect/ST loops. |
-| [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 8 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
+| [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 9 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
 | [Printer & Runtime](#printer-runtime) | `Pypurs.Printer`, `Pypurs.Printer.*` | 3 | Typed Python 3.12+ module, bundle, literal, entrypoint, and shared zero-dependency stdlib runtime rendering. |
 | [Build, Cache & Parallel Execution](#build-cache-parallel-execution) | `Pypurs.Build.*` | 18 | Content-addressed modular binary cache v3, stub cache, early cutoff validation, targeted `.pyc` invalidation, build profiling, parallel workers, and watch polling. |
 
@@ -105,11 +105,12 @@ Post-lowering Python AST optimization pipeline: loop capture freezing, lambda li
 | Module | Responsibility |
 | --- | --- |
 | [`Pypurs.PyPass.DeadLocal`](../../src/Pypurs/PyPass/DeadLocal.purs) | Pure Python AST cleanup pass: strips redundant trailing `continue` in `while` loops and drops unused local pure `lambda`/`def` bindings inside functions. |
+| [`Pypurs.PyPass.FlattenDeepExpr`](../../src/Pypurs/PyPass/FlattenDeepExpr.purs) | Mandatory Python AST safety pass: flattens expressions whose delimiter nesting depth exceeds CPython's PEG parser safety margin (`MAXLEVEL = 200`). |
 | [`Pypurs.PyPass.FreezeLoopCaptures`](../../src/Pypurs/PyPass/FreezeLoopCaptures.purs) | Pure Python AST pass that freezes loop-mutated free variables captured by `PyLambda` or `PyDef` inside `while` / `for` loops (including TCO loops), preventing Python's late-binding closure capture bug. |
 | [`Pypurs.PyPass.LambdaLift`](../../src/Pypurs/PyPass/LambdaLift.purs) | Pure Python AST pass that lambda-lifts deeply nested `def` declarations to module top-level so emitted Python stays well below CPython's hard MAXINDENT = 100 parser limit for arbitrarily deep monadic `do` chains. |
 | [`Pypurs.PyPass.LoopOpt`](../../src/Pypurs/PyPass/LoopOpt.purs) | Pure Python AST loop optimizations: 1. ScalarInduction: closed-form affine/triangular Int32 TCO accumulators (guarded n >= 0). |
 | [`Pypurs.PyPass.MaybeDeforest`](../../src/Pypurs/PyPass/MaybeDeforest.purs) | Pure Python AST pass eliminating ephemeral `Maybe` tuple allocations when immediately produced as `((1, val) if cond else (0,))` and consumed by tag match. |
-| [`Pypurs.PyPass.Pipeline`](../../src/Pypurs/PyPass/Pipeline.purs) | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `DeadLocal`). |
+| [`Pypurs.PyPass.Pipeline`](../../src/Pypurs/PyPass/Pipeline.purs) | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `DeadLocal` -> `FlattenDeepExpr`). |
 | [`Pypurs.PyPass.SelfTailRec`](../../src/Pypurs/PyPass/SelfTailRec.purs) | Pure Python AST pass converting direct self-tail-recursive functions (including `Effect`/`ST` `_e` workers) into `while True:` loops. |
 | [`Pypurs.PyPass.TcoRecordOpt`](../../src/Pypurs/PyPass/TcoRecordOpt.purs) | Pure Python AST pass that scalarizes/updates uniquely owned TCO record accumulators in place after cloning the updated dict spine once on entry, preserving full caller immutability and read-before-write semantics. |
 
