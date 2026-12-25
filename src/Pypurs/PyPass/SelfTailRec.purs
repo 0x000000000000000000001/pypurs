@@ -31,7 +31,9 @@ optDef d =
     arity = Array.length d.params
   in
     if
-      arity > 0 && not (alreadyLoop body0) && not (hasTopBreakOrContinue body0)
+      arity > 0 && not (alreadyLoop body0) && not (Array.elem d.name d.params)
+        && not (assignsLocal d.name body0)
+        && not (hasTopBreakOrContinue body0)
         && hasSelfTailCall d.name arity body0 then
       let
         rewritten = stripTrailingContinue (rewriteTailCalls d.name d.params body0)
@@ -44,6 +46,22 @@ alreadyLoop :: Array PyStmt -> Boolean
 alreadyLoop = case _ of
   [ PyWhile (PyBool true) _ ] -> true
   _ -> false
+
+assignsLocal :: PyIdent -> Array PyStmt -> Boolean
+assignsLocal fnName = any check
+  where
+  check = case _ of
+    PyDef inner -> inner.name == fnName
+    PyAssign (PyVar (Qualified Nothing id_)) _ -> id_ == fnName
+    PyAssign (PyTuple xs) _ -> any isSelf xs
+    PyIf _ t f -> assignsLocal fnName t || assignsLocal fnName f
+    PyWhile _ b -> assignsLocal fnName b
+    PyForRange v _ _ b -> v == fnName || assignsLocal fnName b
+    PyForIn v _ b -> v == fnName || assignsLocal fnName b
+    _ -> false
+  isSelf = case _ of
+    PyVar (Qualified Nothing id_) -> id_ == fnName
+    _ -> false
 
 hasTopBreakOrContinue :: Array PyStmt -> Boolean
 hasTopBreakOrContinue = any check

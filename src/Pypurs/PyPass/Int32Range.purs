@@ -26,7 +26,13 @@ import Pypurs.PyAst
   , PyUnaryOp(..)
   , identToString
   )
-import Pypurs.PyPass.Int32Range.Guard (blockAlwaysExits, collectAssignedStmts, lowerAssignStmt)
+import Pypurs.PyPass.Int32Range.Guard
+  ( blockAlwaysExits
+  , collectAssignedStmts
+  , collectUnwrappedAssignedStmts
+  , isGuaranteedI32Rhs
+  , lowerAssignStmt
+  )
 import Pypurs.PyPass.Int32Range.Interval
   ( Interval
   , RangeEnv
@@ -40,6 +46,7 @@ import Pypurs.PyPass.Int32Range.Interval
   , intersect
   , isWrap32
   , lookupInt
+  , unboundedIv
   , unwrapWrap32
   , wrap32
   )
@@ -89,38 +96,30 @@ optStmt inDef env intVars = case _ of
       envAfter =
         if Array.null f' && blockAlwaysExits t' then envElse
         else if blockAlwaysExits f' && not (Array.null f') then envThen
-        else dropMutated env
-          (collectAssignedStmts Set.empty t' `Set.union` collectAssignedStmts Set.empty f')
+        else dropBlocks env Set.empty (t <> f)
     in
       { env: envAfter, stmts: [ PyIf c' t' f' ] }
   PyWhile c b ->
     let
-      mut = collectAssignedStmts Set.empty b
-      envLoop = dropMutated env mut
+      envLoop = dropBlocks env Set.empty b
       c' = optExpr envLoop intVars c
-      envBody = refineCond true envLoop intVars c'
-      b' = optStmts inDef envBody intVars b
+      b' = optStmts inDef (refineCond true envLoop intVars c') intVars b
     in
       { env: envLoop, stmts: [ PyWhile c' b' ] }
   PyForRange v lo hi b ->
     let
       lo' = optExpr env intVars lo
       hi' = optExpr env intVars hi
-      mut = Set.insert (identToString v) (collectAssignedStmts Set.empty b)
-      envBase = dropMutated env mut
-      vIv = forRangeInterval env lo' hi'
-      envBody = Map.insert (identToString v) vIv envBase
-      b' = optStmts inDef envBody intVars b
+      envBase = dropBlocks env (Set.singleton (identToString v)) b
+      envBody = Map.insert (identToString v) (forRangeInterval env lo' hi') envBase
     in
-      { env: envBase, stmts: [ PyForRange v lo' hi' b' ] }
+      { env: envBase, stmts: [ PyForRange v lo' hi' (optStmts inDef envBody intVars b) ] }
   PyForIn v it b ->
     let
       it' = optExpr env intVars it
-      mut = Set.insert (identToString v) (collectAssignedStmts Set.empty b)
-      envBase = dropMutated env mut
-      b' = optStmts inDef envBase intVars b
+      envBase = dropBlocks env (Set.singleton (identToString v)) b
     in
-      { env: envBase, stmts: [ PyForIn v it' b' ] }
+      { env: envBase, stmts: [ PyForIn v it' (optStmts inDef envBase intVars b) ] }
   PyRaise e -> { env, stmts: [ PyRaise (optExpr env intVars e) ] }
   other -> { env, stmts: [ other ] }
 
@@ -145,13 +144,23 @@ updateEnvOnAssign env intVars lhs rhs = case lhs of
       case knownExprInterval env intVars rhs of
         Just iv -> insertSafe k iv env
         Nothing -> Map.delete k env
-  PyTuple xs -> foldl
-    ( \m e -> case e of
-        PyVar (Qualified Nothing id_) -> Map.delete (identToString id_) m
-        _ -> m
-    )
-    env
-    xs
+  PyTuple xs -> case rhs of
+    PyTuple ys -> foldl
+      ( \m (Tuple l r) -> case l of
+          PyVar (Qualified Nothing id_) ->
+            if isGuaranteedI32Rhs r then Map.delete (identToString id_) m
+            else Map.insert (identToString id_) unboundedIv m
+          _ -> m
+      )
+      env
+      (Array.zip xs ys)
+    _ -> foldl
+      ( \m e -> case e of
+          PyVar (Qualified Nothing id_) -> Map.delete (identToString id_) m
+          _ -> m
+      )
+      env
+      xs
   _ -> env
 
 knownExprInterval :: RangeEnv -> Set String -> PyExpr -> Maybe Interval
@@ -165,7 +174,7 @@ knownExprInterval env intVars = case _ of
   PyVar (Qualified Nothing id_) | Set.member (identToString id_) intVars ->
     Just (lookupInt env (identToString id_))
   e | isWrap32 e -> Just (intersect i32Full (evalIntIv env e))
-  e | isIntArithExpr intVars e -> Just (intersect i32Full (evalIntIv env e))
+  e | isIntArithExpr intVars e -> Just (evalIntIv env e)
   _ -> Nothing
 
 isIntArithExpr :: Set String -> PyExpr -> Boolean
@@ -325,8 +334,13 @@ optIntSub env intVars expr = case unwrapWrap32 expr of
     PyUnary PyNeg a -> PyUnary PyNeg (optIntSub env intVars a)
     other -> optExpr env intVars other
 
-dropMutated :: RangeEnv -> Set String -> RangeEnv
-dropMutated env mut = foldl (flip Map.delete) env mut
+dropBlocks :: RangeEnv -> Set String -> Array PyStmt -> RangeEnv
+dropBlocks env extraMut stmts =
+  let
+    mut = Set.union extraMut (collectAssignedStmts Set.empty stmts)
+    unw = collectUnwrappedAssignedStmts Set.empty stmts
+  in
+    foldl (\m k -> Map.insert k unboundedIv m) (foldl (flip Map.delete) env mut) unw
 
 collectIntVarsStmts :: Set String -> Array PyStmt -> Set String
 collectIntVarsStmts acc stmts = foldl collectIntVarsStmt acc stmts

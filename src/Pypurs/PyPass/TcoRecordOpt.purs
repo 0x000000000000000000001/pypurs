@@ -63,31 +63,35 @@ tryOptimizeRecordLoop body = case stripCont body of
           if mentionsVar recKey cond || mentionsVar recKey kNext then Nothing
           else case extractUpdates recVar [] recUpdate of
             Just { cloneTree, leaves }
-              | not (Array.null leaves)
-              , all (\lu -> onlySafeFieldReads recKey lu.expr) leaves ->
+              | not (Array.null leaves) ->
                   let
-                    cloneExpr = buildCloneExpr recVar cloneTree
-                    tempAssigns = Array.mapWithIndex
-                      (\i lu -> PyAssign (localVar (PyGenIdent ("_ru" <> show i))) lu.expr)
-                      leaves
-                    inPlaceWrites = Array.mapWithIndex
-                      ( \i lu -> PyAssign (pathExpr recVar lu.path)
-                          (localVar (PyGenIdent ("_ru" <> show i)))
-                      )
-                      leaves
-                    kAssign = PyAssign (localVar kL) kNext
-                    fastLoop = PyWhile (PyBool true)
-                      ( [ PyIf cond [ PyReturn (Just recVar) ] [] ]
-                          <> tempAssigns
-                          <> inPlaceWrites
-                          <> [ kAssign ]
-                      )
+                    mutPrefixes = mutatedPrefixes [] cloneTree
                   in
-                    Just
-                      [ PyIf cond [ PyReturn (Just recVar) ] []
-                      , PyAssign recVar cloneExpr
-                      , fastLoop
-                      ]
+                    if all (\lu -> onlySafeFieldReads recKey mutPrefixes lu.expr) leaves then
+                      let
+                        cloneExpr = buildCloneExpr recVar cloneTree
+                        tempAssigns = Array.mapWithIndex
+                          (\i lu -> PyAssign (localVar (PyGenIdent ("_ru" <> show i))) lu.expr)
+                          leaves
+                        inPlaceWrites = Array.mapWithIndex
+                          ( \i lu -> PyAssign (pathExpr recVar lu.path)
+                              (localVar (PyGenIdent ("_ru" <> show i)))
+                          )
+                          leaves
+                        kAssign = PyAssign (localVar kL) kNext
+                        fastLoop = PyWhile (PyBool true)
+                          ( [ PyIf cond [ PyReturn (Just recVar) ] [] ]
+                              <> tempAssigns
+                              <> inPlaceWrites
+                              <> [ kAssign ]
+                          )
+                      in
+                        Just
+                          [ PyIf cond [ PyReturn (Just recVar) ] []
+                          , PyAssign recVar cloneExpr
+                          , fastLoop
+                          ]
+                    else Nothing
             _ -> Nothing
   _ -> Nothing
 
@@ -136,33 +140,45 @@ samePath a b = case a, b of
   PyIndex p1 (PyStr k1), PyIndex p2 (PyStr k2) -> k1 == k2 && samePath p1 p2
   _, _ -> false
 
--- | Verify `recKey` only appears inside `rec["k"]` chains (never escapes by reference).
-onlySafeFieldReads :: String -> PyExpr -> Boolean
-onlySafeFieldReads key = go
-  where
-  go = case _ of
-    PyVar (Qualified Nothing id_) -> identToString id_ /= key
-    PyIndex base (PyStr _) | isRootPath key base -> true
-    PyIndex base ix -> go base && go ix
-    PyList xs -> all go xs
-    PyTuple xs -> all go xs
-    PyDict ps -> all (\(Tuple _ v) -> go v) ps
-    PyDictUpdate b ps -> go b && all (\(Tuple _ v) -> go v) ps
-    PyAttr e _ -> go e
-    PyCall f xs -> go f && all go xs
-    PyRuntimeCall _ xs -> all go xs
-    PyLambda _ b -> not (mentionsVar key b)
-    PyUnary _ e -> go e
-    PyBinary _ a b -> go a && go b
-    PyTernary c t f -> go c && go t && go f
-    PyTypeIs e _ -> go e
-    _ -> true
+-- | Collect every dict path mutated in place (`[]` for the root record plus
+-- | every nested sub-dict in `cloneTree`). Reading any such path as a value
+-- | would alias a mutable dict and must fall back to immutable copy.
+mutatedPrefixes :: Array String -> CloneTree -> Set (Array String)
+mutatedPrefixes prefix (CloneNode children) =
+  foldl
+    (\acc (Tuple k sub) -> Set.union acc (mutatedPrefixes (Array.snoc prefix k) sub))
+    (Set.singleton prefix)
+    children
 
-isRootPath :: String -> PyExpr -> Boolean
-isRootPath key = case _ of
-  PyVar (Qualified Nothing id_) -> identToString id_ == key
-  PyIndex base (PyStr _) -> isRootPath key base
-  _ -> false
+-- | Verify `recKey` only appears inside safe field-read chains (never escaping
+-- | the root record or any interior sub-dict mutated in place by `cloneTree`).
+onlySafeFieldReads :: String -> Set (Array String) -> PyExpr -> Boolean
+onlySafeFieldReads key mutPrefixes = go
+  where
+  go expr = case extractRecPath key expr of
+    Just path -> not (Set.member path mutPrefixes)
+    Nothing -> case expr of
+      PyVar (Qualified Nothing id_) -> identToString id_ /= key
+      PyIndex base ix -> go base && go ix
+      PyList xs -> all go xs
+      PyTuple xs -> all go xs
+      PyDict ps -> all (\(Tuple _ v) -> go v) ps
+      PyDictUpdate b ps -> go b && all (\(Tuple _ v) -> go v) ps
+      PyAttr e _ -> go e
+      PyCall f xs -> go f && all go xs
+      PyRuntimeCall _ xs -> all go xs
+      PyLambda _ b -> not (mentionsVar key b)
+      PyUnary _ e -> go e
+      PyBinary _ a b -> go a && go b
+      PyTernary c t f -> go c && go t && go f
+      PyTypeIs e _ -> go e
+      _ -> true
+
+extractRecPath :: String -> PyExpr -> Maybe (Array String)
+extractRecPath key = case _ of
+  PyVar (Qualified Nothing id_) | identToString id_ == key -> Just []
+  PyIndex base (PyStr k) -> map (\p -> Array.snoc p k) (extractRecPath key base)
+  _ -> Nothing
 
 mentionsVar :: String -> PyExpr -> Boolean
 mentionsVar key expr = Set.member key (exprRefs Set.empty expr)

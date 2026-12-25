@@ -198,7 +198,7 @@ eqAtom a b = case a, b of
   PyInt x, PyInt y -> x == y
   PyStr x, PyStr y -> x == y
   PyBool x, PyBool y -> x == y
-  PyFloat x, PyFloat y -> x == y
+  PyFloat x, PyFloat y -> x == y && (x /= 0.0 || (1.0 / x < 0.0) == (1.0 / y < 0.0))
   PyNone, PyNone -> true
   _, _ -> false
 

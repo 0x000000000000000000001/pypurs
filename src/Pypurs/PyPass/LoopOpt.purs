@@ -124,8 +124,9 @@ tryScalarInduction body = case stripCont body of
                 if not (Set.member nKey stepRefs) && not (Set.member accKey stepRefs) then
                   let
                     closed = inlineI32 (PyBinary PyAdd accVar (PyBinary PyMul nVar step))
+                    guardOp = if isTotalStepAtom step then PyGte else PyGt
                   in
-                    Just (PyIf (PyBinary PyGte nVar (PyInt 0)) [ PyReturn (Just closed) ] [])
+                    Just (PyIf (PyBinary guardOp nVar (PyInt 0)) [ PyReturn (Just closed) ] [])
                 else case step of
                   PyVar (Qualified Nothing sv) | sv == nId ->
                     let
@@ -138,6 +139,12 @@ tryScalarInduction body = case stripCont body of
                   _ -> Nothing
             Nothing -> Nothing
   _ -> Nothing
+
+isTotalStepAtom :: PyExpr -> Boolean
+isTotalStepAtom = case _ of
+  PyInt _ -> true
+  PyVar (Qualified Nothing _) -> true
+  _ -> false
 
 -- | Match counted nested 0-arg thunk-chain TCO loop:
 -- |   if n == 0: return th

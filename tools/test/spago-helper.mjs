@@ -10,7 +10,22 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '../..');
-export const LIB_ROOT = path.resolve(ROOT, '..');
+
+export function resolveLibRoot(rootDir = ROOT) {
+  const candidates = [
+    process.env.PYPURS_LIB_ROOT,
+    path.resolve(rootDir, '..'),
+    path.resolve(rootDir, '../../pypurs'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'pypurs-prelude', 'spago.yaml'))) {
+      return dir;
+    }
+  }
+  return path.resolve(rootDir, '..');
+}
+
+export const LIB_ROOT = resolveLibRoot(ROOT);
 export const PYPURS_BIN = path.join(ROOT, 'bin', 'pypurs');
 
 export function resolvePypursBin(argv = process.argv.slice(2)) {

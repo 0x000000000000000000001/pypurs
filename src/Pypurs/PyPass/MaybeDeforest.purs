@@ -99,12 +99,32 @@ fuseMaybeMatch vId cond val = case _ of
   where
   key = identToString vId
   finish nothingExpr justExpr =
-    if mentionsExpr key nothingExpr then Nothing
+    if mentionsExpr key nothingExpr || not (isPureMaybeVal val) then Nothing
     else if countRawVar key justExpr == 1 && countPayloadUse vId justExpr == 1 then
       Just (PyTernary cond (replacePayload vId val justExpr) nothingExpr)
     else if countRawVar key justExpr == 0 then
       Just (PyTernary cond justExpr nothingExpr)
     else Nothing
+
+-- | Conservative purity check: ensure `val` has no calls/side effects (e.g.
+-- | `arr.pop()`) before dropping it or moving it across sibling expressions.
+isPureMaybeVal :: PyExpr -> Boolean
+isPureMaybeVal = go
+  where
+  go = case _ of
+    PyCall _ _ -> false
+    PyRuntimeCall _ _ -> false
+    PyList xs -> Array.all go xs
+    PyTuple xs -> Array.all go xs
+    PyDict ps -> Array.all (\(Tuple _ v) -> go v) ps
+    PyDictUpdate b ps -> go b && Array.all (\(Tuple _ v) -> go v) ps
+    PyAttr e _ -> go e
+    PyIndex a i -> go a && go i
+    PyUnary _ e -> go e
+    PyBinary _ a b -> go a && go b
+    PyTernary c t f -> go c && go t && go f
+    PyTypeIs e _ -> go e
+    _ -> true
 
 countRawVar :: String -> PyExpr -> Int
 countRawVar key = go
@@ -228,7 +248,12 @@ finishMaybeIf vId cond val nothingStmts justStmts =
         payloadCount = countPayloadStmts vId justStmts
       in
         if rawCount == 0 then
-          Just (PyIf cond justStmts nothingStmts)
+          let
+            justStmts' =
+              if isPureMaybeVal val then justStmts
+              else Array.cons (PyExprStmt val) justStmts
+          in
+            Just (PyIf cond justStmts' nothingStmts)
         else if rawCount == payloadCount then
           let
             justStmts' = Array.cons (PyAssign (PyVar (Qualified Nothing vId)) val)

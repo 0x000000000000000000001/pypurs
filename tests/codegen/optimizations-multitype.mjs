@@ -12,8 +12,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { resolveLibRoot } from '../../tools/test/spago-helper.mjs';
+
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const libRoot = path.resolve(root, '..');
+const libRoot = resolveLibRoot(root);
 const jsBin = path.join(root, 'bin', 'pypurs.js');
 
 const detectPythons = () => {

@@ -83,7 +83,7 @@ optStmt st = case _ of
 optIf
   :: CseState -> PyExpr -> Array PyStmt -> Array PyStmt -> { stmts :: Array PyStmt, st :: CseState }
 optIf st0 cond thenStmts elseStmts
-  | st0.nextId >= 6 =
+  | st0.nextId >= 6 || blockHasMutation thenStmts || blockHasMutation elseStmts =
       let
         rt = optStmts st0 thenStmts
         rf = optStmts rt.st elseStmts
@@ -254,6 +254,34 @@ replaceSubExpr tgt repl = go
     PyTernary c t f -> PyTernary (go c) (go t) (go f)
     PyTypeIs e q -> PyTypeIs (go e) q
     other -> other
+
+blockHasMutation :: Array PyStmt -> Boolean
+blockHasMutation = Array.any checkStmt
+  where
+  checkStmt = case _ of
+    PyAssign (PyIndex _ _) _ -> true
+    PyAssign (PyAttr _ _) _ -> true
+    PyAssign _ r -> checkExpr r
+    PyExprStmt e -> checkExpr e
+    PyReturn (Just e) -> checkExpr e
+    PyIf c t f -> checkExpr c || blockHasMutation t || blockHasMutation f
+    PyWhile c b -> checkExpr c || blockHasMutation b
+    PyForRange _ lo hi b -> checkExpr lo || checkExpr hi || blockHasMutation b
+    PyForIn _ it b -> checkExpr it || blockHasMutation b
+    _ -> false
+  checkExpr = case _ of
+    PyCall (PyAttr _ _) _ -> true
+    PyCall _ [] -> true
+    PyCall f xs -> checkExpr f || Array.any checkExpr xs
+    PyRuntimeCall _ xs -> Array.any checkExpr xs
+    PyList xs -> Array.any checkExpr xs
+    PyTuple xs -> Array.any checkExpr xs
+    PyDict ps -> Array.any (\(Tuple _ v) -> checkExpr v) ps
+    PyDictUpdate b ps -> checkExpr b || Array.any (\(Tuple _ v) -> checkExpr v) ps
+    PyUnary _ e -> checkExpr e
+    PyBinary _ a b -> checkExpr a || checkExpr b
+    PyTernary c t f -> checkExpr c || checkExpr t || checkExpr f
+    _ -> false
 
 -- | Collect every variable that is reassigned, bound in a loop, or mutated via
 -- | subscript/method call anywhere in a function body.

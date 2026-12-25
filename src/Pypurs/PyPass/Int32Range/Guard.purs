@@ -10,6 +10,8 @@ module Pypurs.PyPass.Int32Range.Guard
   ( lowerAssignStmt
   , blockAlwaysExits
   , collectAssignedStmts
+  , collectUnwrappedAssignedStmts
+  , isGuaranteedI32Rhs
   ) where
 
 import Prelude
@@ -174,13 +176,16 @@ isPureSub = case _ of
 eqPureExpr :: PyExpr -> PyExpr -> Boolean
 eqPureExpr a b = case a, b of
   PyInt x, PyInt y -> x == y
-  PyFloat x, PyFloat y -> x == y
+  PyFloat x, PyFloat y -> eqFloatExact x y
   PyBool x, PyBool y -> x == y
   PyRaw x, PyRaw y -> x == y
   PyVar x, PyVar y -> x == y
   PyUnary o1 e1, PyUnary o2 e2 -> o1 == o2 && eqPureExpr e1 e2
   PyBinary o1 a1 b1, PyBinary o2 a2 b2 -> o1 == o2 && eqPureExpr a1 a2 && eqPureExpr b1 b2
   _, _ -> false
+
+eqFloatExact :: Number -> Number -> Boolean
+eqFloatExact x y = x == y && (x /= 0.0 || (1.0 / x < 0.0) == (1.0 / y < 0.0))
 
 mentionsVar :: String -> PyExpr -> Boolean
 mentionsVar name = go
@@ -222,6 +227,42 @@ collectAssignedStmt acc = case _ of
   PyForIn v _ b -> collectAssignedStmts (Set.insert (identToString v) acc) b
   _ -> acc
   where
+  addVar a = case _ of
+    PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
+    _ -> a
+
+isGuaranteedI32Rhs :: PyExpr -> Boolean
+isGuaranteedI32Rhs = case _ of
+  PyInt _ -> true
+  PyBinary PyMod _ (PyInt m) | m > 0 -> true
+  PyBinary PyBitAnd _ (PyInt m) | m >= 0 -> true
+  PyBinary PyBitAnd (PyInt m) _ | m >= 0 -> true
+  PyCall (PyRaw "ord") [ _ ] -> true
+  PyCall (PyRaw "len") [ _ ] -> true
+  e -> isWrap32 e
+
+-- | Collect local variables assigned a non-wrap32 expression that may exceed
+-- | signed 32-bit bounds (e.g. hoisted `LoopOpt.tryAdditiveCountLoop` accumulators).
+collectUnwrappedAssignedStmts :: Set String -> Array PyStmt -> Set String
+collectUnwrappedAssignedStmts acc stmts = foldl collectUnwrappedStmt acc stmts
+
+collectUnwrappedStmt :: Set String -> PyStmt -> Set String
+collectUnwrappedStmt acc = case _ of
+  PyAssign (PyVar (Qualified Nothing id_)) rhs ->
+    if isGuaranteedI32Rhs rhs then acc else Set.insert (identToString id_) acc
+  PyAssign (PyTuple xs) (PyTuple ys) ->
+    foldl addPair acc (Array.zip xs ys)
+  PyAssign (PyTuple xs) _ -> foldl addVar acc xs
+  PyIf _ t f -> collectUnwrappedAssignedStmts (collectUnwrappedAssignedStmts acc t) f
+  PyWhile _ b -> collectUnwrappedAssignedStmts acc b
+  PyForRange _ _ _ b -> collectUnwrappedAssignedStmts acc b
+  PyForIn _ _ b -> collectUnwrappedAssignedStmts acc b
+  _ -> acc
+  where
+  addPair a (Tuple lhs rhs) = case lhs of
+    PyVar (Qualified Nothing id_) | not (isGuaranteedI32Rhs rhs) ->
+      Set.insert (identToString id_) a
+    _ -> a
   addVar a = case _ of
     PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
     _ -> a

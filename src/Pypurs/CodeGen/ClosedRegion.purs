@@ -44,6 +44,8 @@ import PureScript.Backend.Optimizer.CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax
   ( BackendOperator(..)
+  , BackendOperator1(..)
+  , BackendOperator2(..)
   , BackendSyntax(..)
   , Level
   )
@@ -225,11 +227,11 @@ checkClosedArg modName cands closedFns expectedTy expr = case peelHead expr of
       )
       (Just { caps: [], called: Set.empty })
       fields
-  PrimOp (Op1 _ a) | isPrimScalarType expectedTy ->
-    checkClosedArg modName cands closedFns expectedTy a
-  PrimOp (Op2 _ a b) | isPrimScalarType expectedTy -> do
-    ra <- checkClosedArg modName cands closedFns expectedTy a
-    rb <- checkClosedArg modName cands closedFns expectedTy b
+  PrimOp (Op1 op a) | Just argTy <- scalarOp1ArgType op expectedTy ->
+    checkClosedArg modName cands closedFns argTy a
+  PrimOp (Op2 op a b) | Just argTy <- scalarOp2ArgType op expectedTy -> do
+    ra <- checkClosedArg modName cands closedFns argTy a
+    rb <- checkClosedArg modName cands closedFns argTy b
     pure { caps: ra.caps <> rb.caps, called: Set.union ra.called rb.called }
   App _ _ ->
     let
@@ -244,6 +246,38 @@ checkClosedArg modName cands closedFns expectedTy expr = case peelHead expr of
                 <#> \r -> r { called = Set.insert g r.called }
         _ -> Nothing
   _ -> Nothing
+
+scalarOp1ArgType :: BackendOperator1 -> ExprType -> Maybe ExprType
+scalarOp1ArgType op expectedTy
+  | not (isPrimScalarType expectedTy) = Nothing
+  | otherwise = case op of
+      OpBooleanNot -> Just Boolean
+      OpIntBitNot -> Just Int
+      OpIntNegate -> Just Int
+      OpNumberNegate -> Just Number
+      _ -> Nothing
+
+scalarOp2ArgType :: BackendOperator2 -> ExprType -> Maybe ExprType
+scalarOp2ArgType op expectedTy
+  | not (isPrimScalarType expectedTy) = Nothing
+  | otherwise = case op of
+      OpBooleanAnd -> Just Boolean
+      OpBooleanOr -> Just Boolean
+      OpBooleanOrd _ -> Just Boolean
+      OpCharOrd _ -> Just Char
+      OpIntBitAnd -> Just Int
+      OpIntBitOr -> Just Int
+      OpIntBitXor -> Just Int
+      OpIntBitShiftLeft -> Just Int
+      OpIntBitShiftRight -> Just Int
+      OpIntBitZeroFillShiftRight -> Just Int
+      OpIntNum _ -> Just Int
+      OpIntOrd _ -> Just Int
+      OpNumberNum _ -> Just Number
+      OpNumberOrd _ -> Just Number
+      OpStringAppend -> Just String
+      OpStringOrd _ -> Just String
+      OpArrayIndex -> Nothing
 
 checkClosedArgAny
   :: ModuleName -> CandidateSet -> Map Ident FnSig -> NeutralExpr -> Maybe EntryMatch
