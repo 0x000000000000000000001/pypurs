@@ -37,33 +37,43 @@ inlineModule mod =
     else mod { decls = map (inlineTopStmt leaves) mod.decls }
 
 collectLeaves :: Array PyStmt -> Map String LeafFn
-collectLeaves = foldl step Map.empty
+collectLeaves decls =
+  let
+    res = foldl step { leaves: Map.empty, blocked: Set.empty } decls
+  in
+    removeShadowed res.blocked res.leaves
   where
-  step acc = case _ of
-    PyDef d
-      | [ PyReturn (Just body) ] <- d.body
-      , not (Array.null d.params) ->
-          let
-            fnKey = identToString d.name
-            paramKeys = map identToString d.params
-            paramSet = Set.fromFoldable paramKeys
-          in
-            if
-              Set.size paramSet == Array.length paramKeys
-                && exprNodes body <= maxBodyNodes
-                && not (hasLambda body)
-                && freeLocalsOnly paramSet body
-                && not (Set.member fnKey paramSet) then
-              Map.insert fnKey { params: paramKeys, body } acc
-            else acc
-    _ -> acc
+  step st = case _ of
+    PyDef d ->
+      let
+        fnKey = identToString d.name
+      in
+        if Map.member fnKey st.leaves then
+          st { blocked = Set.insert fnKey st.blocked }
+        else case d.body of
+          [ PyReturn (Just body) ] | not (Array.null d.params) ->
+            let
+              paramKeys = map identToString d.params
+              paramSet = Set.fromFoldable paramKeys
+            in
+              if
+                Set.size paramSet == Array.length paramKeys
+                  && exprNodes body <= maxBodyNodes
+                  && not (hasLambda body)
+                  && freeLocalsOnly paramSet body
+                  && not (Set.member fnKey paramSet) then
+                st { leaves = Map.insert fnKey { params: paramKeys, body } st.leaves }
+              else st { blocked = Set.insert fnKey st.blocked }
+          _ -> st { blocked = Set.insert fnKey st.blocked }
+    PyAssign lhs _ -> st { blocked = collectBoundLhs st.blocked lhs }
+    PyClass c -> st { blocked = Set.insert (identToString c.name) st.blocked }
+    _ -> st
 
 inlineTopStmt :: Map String LeafFn -> PyStmt -> PyStmt
 inlineTopStmt leaves = case _ of
   PyDef d ->
     let
-      fnKey = identToString d.name
-      allowed = Map.delete fnKey leaves
+      allowed = removeShadowed (collectDefShadowed d) leaves
       used0 = collectStmtNames Set.empty (PyDef d)
       res = inlineBlock allowed { nextId: 0, count: 0, used: used0 } d.body
     in
@@ -90,7 +100,7 @@ inlineStmt :: Map String LeafFn -> InlState -> PyStmt -> { stmts :: Array PyStmt
 inlineStmt leaves st = case _ of
   PyDef d ->
     let
-      allowed = Map.delete (identToString d.name) leaves
+      allowed = removeShadowed (collectDefShadowed d) leaves
       r = inlineBlock allowed st d.body
     in
       { stmts: [ PyDef (d { body = r.stmts }) ], st: r.st }
@@ -256,6 +266,38 @@ freeLocalsOnly params = go
     PyTernary c t f -> go c && go t && go f
     PyTypeIs e _ -> go e
     _ -> true
+
+removeShadowed :: Set String -> Map String LeafFn -> Map String LeafFn
+removeShadowed names leaves = foldl (flip Map.delete) leaves names
+
+collectDefShadowed
+  :: { name :: PyIdent, params :: Array PyIdent, body :: Array PyStmt } -> Set String
+collectDefShadowed d =
+  collectBoundStmts
+    (foldl (\a p -> Set.insert (identToString p) a) (Set.singleton (identToString d.name)) d.params)
+    d.body
+
+collectBoundStmts :: Set String -> Array PyStmt -> Set String
+collectBoundStmts acc stmts = foldl collectBoundStmt acc stmts
+
+collectBoundStmt :: Set String -> PyStmt -> Set String
+collectBoundStmt acc = case _ of
+  PyDef d -> Set.insert (identToString d.name) acc
+  PyClass c -> Set.insert (identToString c.name) acc
+  PyAssign lhs _ -> collectBoundLhs acc lhs
+  PyIf _ t f -> collectBoundStmts (collectBoundStmts acc t) f
+  PyWhile _ b -> collectBoundStmts acc b
+  PyForRange v _ _ b -> collectBoundStmts (Set.insert (identToString v) acc) b
+  PyForIn v _ b -> collectBoundStmts (Set.insert (identToString v) acc) b
+  PyNonlocal ids -> foldl (\a id_ -> Set.insert (identToString id_) a) acc ids
+  _ -> acc
+
+collectBoundLhs :: Set String -> PyExpr -> Set String
+collectBoundLhs acc = case _ of
+  PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) acc
+  PyTuple xs -> foldl collectBoundLhs acc xs
+  PyList xs -> foldl collectBoundLhs acc xs
+  _ -> acc
 
 collectStmtNames :: Set String -> PyStmt -> Set String
 collectStmtNames acc = case _ of

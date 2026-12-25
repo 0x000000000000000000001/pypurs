@@ -59,7 +59,9 @@ optStmt st = case _ of
   PyDef d -> { stmts: [ optDef d ], st }
   PyIf c t f -> optIf st c t f
   PyReturn (Just e) -> optExprStmt st e (PyReturn <<< Just)
-  PyAssign lhs rhs -> optExprStmt st rhs (PyAssign lhs)
+  PyAssign lhs rhs ->
+    if exprHasMutation lhs then { stmts: [ PyAssign lhs rhs ], st }
+    else optExprStmt st rhs (PyAssign lhs)
   PyWhile c b ->
     let
       rb = optStmts st b
@@ -83,7 +85,10 @@ optStmt st = case _ of
 optIf
   :: CseState -> PyExpr -> Array PyStmt -> Array PyStmt -> { stmts :: Array PyStmt, st :: CseState }
 optIf st0 cond thenStmts elseStmts
-  | st0.nextId >= 6 || blockHasMutation thenStmts || blockHasMutation elseStmts =
+  | st0.nextId >= 6
+      || exprHasMutation cond
+      || blockHasMutation thenStmts
+      || blockHasMutation elseStmts =
       let
         rt = optStmts st0 thenStmts
         rf = optStmts rt.st elseStmts
@@ -120,7 +125,7 @@ optIf st0 cond thenStmts elseStmts
 optExprStmt
   :: CseState -> PyExpr -> (PyExpr -> PyStmt) -> { stmts :: Array PyStmt, st :: CseState }
 optExprStmt st0 expr wrap
-  | st0.nextId >= 6 = { stmts: [ wrap expr ], st: st0 }
+  | st0.nextId >= 6 || exprHasMutation expr = { stmts: [ wrap expr ], st: st0 }
   | otherwise =
       let
         cands = collectUncondSubscripts st0.mutated expr
@@ -179,7 +184,7 @@ countSubStmts :: SubTarget -> Array PyStmt -> Int
 countSubStmts tgt = foldl (\a s -> a + go s) 0
   where
   go = case _ of
-    PyDef d -> countSubStmts tgt d.body
+    PyDef _ -> 0
     PyAssign l r -> countSubExpr tgt l + countSubExpr tgt r
     PyReturn (Just e) -> countSubExpr tgt e
     PyExprStmt e -> countSubExpr tgt e
@@ -204,8 +209,7 @@ countSubExpr tgt = go
     PyIndex a i -> go a + go i
     PyCall f xs -> foldl (\a x -> a + go x) (go f) xs
     PyRuntimeCall _ xs -> foldl (\a x -> a + go x) 0 xs
-    PyLambda ps b ->
-      if Array.any (\p -> identToString p == tgt.varKey) ps then 0 else go b
+    PyLambda _ _ -> 0
     PyUnary _ e -> go e
     PyBinary _ a b -> go a + go b
     PyTernary c t f -> go c + go t + go f
@@ -216,9 +220,7 @@ replaceSubStmts :: SubTarget -> PyExpr -> Array PyStmt -> Array PyStmt
 replaceSubStmts tgt repl = map go
   where
   go = case _ of
-    PyDef d ->
-      if Array.any (\p -> identToString p == tgt.varKey) d.params then PyDef d
-      else PyDef (d { body = replaceSubStmts tgt repl d.body })
+    PyDef d -> PyDef d
     PyAssign l r -> PyAssign (replaceSubExpr tgt repl l) (replaceSubExpr tgt repl r)
     PyReturn (Just e) -> PyReturn (Just (replaceSubExpr tgt repl e))
     PyExprStmt e -> PyExprStmt (replaceSubExpr tgt repl e)
@@ -246,97 +248,91 @@ replaceSubExpr tgt repl = go
     PyIndex a i -> PyIndex (go a) (go i)
     PyCall f xs -> PyCall (go f) (map go xs)
     PyRuntimeCall h xs -> PyRuntimeCall h (map go xs)
-    PyLambda ps b ->
-      if Array.any (\p -> identToString p == tgt.varKey) ps then PyLambda ps b
-      else PyLambda ps (go b)
+    PyLambda ps b -> PyLambda ps b
     PyUnary op e -> PyUnary op (go e)
     PyBinary op a b -> PyBinary op (go a) (go b)
     PyTernary c t f -> PyTernary (go c) (go t) (go f)
     PyTypeIs e q -> PyTypeIs (go e) q
     other -> other
 
+isPureBuiltin :: String -> Boolean
+isPureBuiltin fn = Array.elem fn
+  [ "len", "int", "float", "ord", "chr", "abs", "str", "bool", "isinstance", "tuple" ]
+
+isPureRuntimeHelper :: String -> Boolean
+isPureRuntimeHelper h = Array.elem h
+  [ "i32"
+  , "int_div"
+  , "int_mod"
+  , "int_shl"
+  , "int_shr"
+  , "int_zshr"
+  , "int_complement"
+  , "num_div"
+  , "num_mod"
+  , "is_tco_jump"
+  ]
+
+exprHasMutation :: PyExpr -> Boolean
+exprHasMutation = go
+  where
+  go = case _ of
+    PyCall (PyRaw fn) xs | isPureBuiltin fn -> Array.any go xs
+    PyCall _ _ -> true
+    PyRuntimeCall h xs | isPureRuntimeHelper h -> Array.any go xs
+    PyRuntimeCall _ _ -> true
+    PyList xs -> Array.any go xs
+    PyTuple xs -> Array.any go xs
+    PyDict ps -> Array.any (\(Tuple _ v) -> go v) ps
+    PyDictUpdate b ps -> go b || Array.any (\(Tuple _ v) -> go v) ps
+    PyAttr e _ -> go e
+    PyIndex a i -> go a || go i
+    PyLambda _ b -> go b
+    PyUnary _ e -> go e
+    PyBinary _ a b -> go a || go b
+    PyTernary c t f -> go c || go t || go f
+    PyTypeIs e _ -> go e
+    _ -> false
+
 blockHasMutation :: Array PyStmt -> Boolean
 blockHasMutation = Array.any checkStmt
   where
   checkStmt = case _ of
+    PyDef d -> blockHasMutation d.body
     PyAssign (PyIndex _ _) _ -> true
     PyAssign (PyAttr _ _) _ -> true
-    PyAssign _ r -> checkExpr r
-    PyExprStmt e -> checkExpr e
-    PyReturn (Just e) -> checkExpr e
-    PyIf c t f -> checkExpr c || blockHasMutation t || blockHasMutation f
-    PyWhile c b -> checkExpr c || blockHasMutation b
-    PyForRange _ lo hi b -> checkExpr lo || checkExpr hi || blockHasMutation b
-    PyForIn _ it b -> checkExpr it || blockHasMutation b
-    _ -> false
-  checkExpr = case _ of
-    PyCall (PyAttr _ _) _ -> true
-    PyCall _ [] -> true
-    PyCall f xs -> checkExpr f || Array.any checkExpr xs
-    PyRuntimeCall _ xs -> Array.any checkExpr xs
-    PyList xs -> Array.any checkExpr xs
-    PyTuple xs -> Array.any checkExpr xs
-    PyDict ps -> Array.any (\(Tuple _ v) -> checkExpr v) ps
-    PyDictUpdate b ps -> checkExpr b || Array.any (\(Tuple _ v) -> checkExpr v) ps
-    PyUnary _ e -> checkExpr e
-    PyBinary _ a b -> checkExpr a || checkExpr b
-    PyTernary c t f -> checkExpr c || checkExpr t || checkExpr f
+    PyAssign l r -> exprHasMutation l || exprHasMutation r
+    PyExprStmt e -> exprHasMutation e
+    PyReturn (Just e) -> exprHasMutation e
+    PyIf c t f -> exprHasMutation c || blockHasMutation t || blockHasMutation f
+    PyWhile c b -> exprHasMutation c || blockHasMutation b
+    PyForRange _ lo hi b -> exprHasMutation lo || exprHasMutation hi || blockHasMutation b
+    PyForIn _ it b -> exprHasMutation it || blockHasMutation b
+    PyRaise e -> exprHasMutation e
     _ -> false
 
 -- | Collect every variable that is reassigned, bound in a loop, or mutated via
--- | subscript/method call anywhere in a function body.
+-- | subscript/attribute assignment anywhere in a function body.
 collectMutatedStmts :: Set String -> Array PyStmt -> Set String
 collectMutatedStmts acc stmts = foldl collectMutatedStmt acc stmts
 
 collectMutatedStmt :: Set String -> PyStmt -> Set String
 collectMutatedStmt acc = case _ of
   PyDef d -> collectMutatedStmts (Set.insert (identToString d.name) acc) d.body
-  PyAssign lhs rhs -> collectMutatedExpr (collectLhs acc lhs) rhs
-  PyReturn (Just e) -> collectMutatedExpr acc e
-  PyExprStmt e -> collectMutatedExpr acc e
-  PyIf c t f -> collectMutatedStmts (collectMutatedStmts (collectMutatedExpr acc c) t) f
-  PyWhile c b -> collectMutatedStmts (collectMutatedExpr acc c) b
-  PyForRange v lo hi b ->
-    collectMutatedStmts
-      (collectMutatedExpr (collectMutatedExpr (Set.insert (identToString v) acc) lo) hi)
-      b
-  PyForIn v it b ->
-    collectMutatedStmts (collectMutatedExpr (Set.insert (identToString v) acc) it) b
-  PyRaise e -> collectMutatedExpr acc e
+  PyAssign lhs _ -> collectLhs acc lhs
+  PyIf _ t f -> collectMutatedStmts (collectMutatedStmts acc t) f
+  PyWhile _ b -> collectMutatedStmts acc b
+  PyForRange v _ _ b -> collectMutatedStmts (Set.insert (identToString v) acc) b
+  PyForIn v _ b -> collectMutatedStmts (Set.insert (identToString v) acc) b
   PyNonlocal ids -> foldl (\a id_ -> Set.insert (identToString id_) a) acc ids
   _ -> acc
   where
   collectLhs a = case _ of
     PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
     PyTuple xs -> foldl collectLhs a xs
-    PyIndex base _ -> collectRoot a base
-    PyAttr base _ -> collectRoot a base
+    PyIndex base _ -> collectLhs a base
+    PyAttr base _ -> collectLhs a base
     _ -> a
-  collectRoot a = case _ of
-    PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
-    PyIndex base _ -> collectRoot a base
-    PyAttr base _ -> collectRoot a base
-    _ -> a
-
-collectMutatedExpr :: Set String -> PyExpr -> Set String
-collectMutatedExpr acc = case _ of
-  PyCall (PyAttr (PyVar (Qualified Nothing id_)) _) args ->
-    foldl collectMutatedExpr (Set.insert (identToString id_) acc) args
-  PyCall f args -> foldl collectMutatedExpr (collectMutatedExpr acc f) args
-  PyRuntimeCall _ args -> foldl collectMutatedExpr acc args
-  PyList xs -> foldl collectMutatedExpr acc xs
-  PyTuple xs -> foldl collectMutatedExpr acc xs
-  PyDict ps -> foldl (\a (Tuple _ e) -> collectMutatedExpr a e) acc ps
-  PyDictUpdate b ps -> foldl (\a (Tuple _ e) -> collectMutatedExpr a e) (collectMutatedExpr acc b)
-    ps
-  PyAttr e _ -> collectMutatedExpr acc e
-  PyIndex a i -> collectMutatedExpr (collectMutatedExpr acc a) i
-  PyLambda _ b -> collectMutatedExpr acc b
-  PyUnary _ e -> collectMutatedExpr acc e
-  PyBinary _ a b -> collectMutatedExpr (collectMutatedExpr acc a) b
-  PyTernary c t f -> collectMutatedExpr (collectMutatedExpr (collectMutatedExpr acc c) t) f
-  PyTypeIs e _ -> collectMutatedExpr acc e
-  _ -> acc
 
 allocTemp :: CseState -> Tuple PyIdent CseState
 allocTemp st = go st.nextId

@@ -20,24 +20,28 @@ import PureScript.Backend.Optimizer.CoreFn (Qualified(..))
 
 optimizeModule :: PyModule -> PyModule
 optimizeModule mod =
-  mod { decls = optimizeNestedState (optimizeWhileDicts (map optStmt mod.decls)) }
+  mod { decls = optimizeNestedState (optimizeWhileDicts (map (optStmt Set.empty) mod.decls)) }
 
-optStmt :: PyStmt -> PyStmt
-optStmt = case _ of
-  PyDef d -> PyDef (d { body = optBlock d.body })
-  PyIf c t f -> PyIf c (map optStmt t) (map optStmt f)
-  PyWhile c b -> PyWhile c (map optStmt b)
-  PyForRange v lo hi b -> PyForRange v lo hi (map optStmt b)
-  PyForIn v it b -> PyForIn v it (map optStmt b)
+optStmt :: Set String -> PyStmt -> PyStmt
+optStmt outerUsed = case _ of
+  PyDef d ->
+    let
+      used = collectStmtNames outerUsed (PyDef d)
+    in
+      PyDef (d { body = optBlock used d.body })
+  PyIf c t f -> PyIf c (map (optStmt outerUsed) t) (map (optStmt outerUsed) f)
+  PyWhile c b -> PyWhile c (map (optStmt outerUsed) b)
+  PyForRange v lo hi b -> PyForRange v lo hi (map (optStmt outerUsed) b)
+  PyForIn v it b -> PyForIn v it (map (optStmt outerUsed) b)
   other -> other
 
-optBlock :: Array PyStmt -> Array PyStmt
-optBlock stmts =
+optBlock :: Set String -> Array PyStmt -> Array PyStmt
+optBlock used stmts =
   let
-    recursed = map optStmt stmts
+    recursed = map (optStmt used) stmts
   in
     case recursed of
-      [ PyWhile (PyBool true) body ] -> case tryOptimizeRecordLoop body of
+      [ PyWhile (PyBool true) body ] -> case tryOptimizeRecordLoop used body of
         Just replacement -> replacement
         Nothing -> recursed
       _ -> recursed
@@ -49,19 +53,19 @@ type LeafUpdate =
 
 data CloneTree = CloneNode (Array (Tuple String CloneTree))
 
-tryOptimizeRecordLoop :: Array PyStmt -> Maybe (Array PyStmt)
-tryOptimizeRecordLoop body = case stripCont body of
+tryOptimizeRecordLoop :: Set String -> Array PyStmt -> Maybe (Array PyStmt)
+tryOptimizeRecordLoop used body = case stripCont body of
   [ PyIf cond [ PyReturn (Just (PyVar (Qualified Nothing recId))) ] []
   , PyAssign (PyVar (Qualified Nothing rL)) recUpdate
   ]
-    | rL == recId -> buildOptimizedLoop cond recId recUpdate []
+    | rL == recId -> buildOptimizedLoop used cond recId recUpdate []
   [ PyIf cond [ PyReturn (Just (PyVar (Qualified Nothing recId))) ] []
   , PyAssign (PyTuple lhsSlots) (PyTuple rhsSlots)
   ]
     | Array.length lhsSlots == Array.length rhsSlots && Array.length lhsSlots >= 2 -> do
         slots <- extractSlotPairs lhsSlots rhsSlots
         { recUpdate, others } <- partitionRecSlot recId slots
-        buildOptimizedLoop cond recId recUpdate others
+        buildOptimizedLoop used cond recId recUpdate others
   _ -> Nothing
 
 extractSlotPairs :: Array PyExpr -> Array PyExpr -> Maybe (Array (Tuple PyIdent PyExpr))
@@ -85,12 +89,13 @@ partitionRecSlot recId slots =
       Just { recUpdate, others: Array.filter (\(Tuple id_ _) -> id_ /= recId) slots }
 
 buildOptimizedLoop
-  :: PyExpr
+  :: Set String
+  -> PyExpr
   -> PyIdent
   -> PyExpr
   -> Array (Tuple PyIdent PyExpr)
   -> Maybe (Array PyStmt)
-buildOptimizedLoop cond recId recUpdate others = do
+buildOptimizedLoop used cond recId recUpdate others = do
   let recKey = identToString recId
   let recVar = PyVar (Qualified Nothing recId)
   { cloneTree, leaves } <- extractUpdates recVar [] recUpdate
@@ -103,9 +108,8 @@ buildOptimizedLoop cond recId recUpdate others = do
   else
     let
       cloneExpr = buildCloneExpr recVar cloneTree
-      tempAssigns = Array.mapWithIndex
-        (\i lu -> PyAssign (localVar (PyGenIdent ("_ru" <> show i))) lu.expr)
-        leaves
+      tempIds = allocRuTemps used (Array.length leaves)
+      tempAssigns = Array.zipWith (\tid lu -> PyAssign (localVar tid) lu.expr) tempIds leaves
       otherAssigns = case others of
         [] -> []
         [ Tuple kL kNext ] -> [ PyAssign (localVar kL) kNext ]
@@ -114,14 +118,13 @@ buildOptimizedLoop cond recId recUpdate others = do
               (PyTuple (map (\(Tuple kL _) -> localVar kL) ps))
               (PyTuple (map (\(Tuple _ kNext) -> kNext) ps))
           ]
-      inPlaceWrites = Array.mapWithIndex
-        (\i lu -> PyAssign (pathExpr recVar lu.path) (localVar (PyGenIdent ("_ru" <> show i))))
-        leaves
+      inPlaceWrites =
+        Array.zipWith (\tid lu -> PyAssign (pathExpr recVar lu.path) (localVar tid)) tempIds leaves
       fastLoop = PyWhile (PyBool true)
-        ( [ PyIf cond [ PyReturn (Just recVar) ] [] ]
-            <> tempAssigns
+        ( tempAssigns
             <> otherAssigns
             <> inPlaceWrites
+            <> [ PyIf cond [ PyReturn (Just recVar) ] [] ]
         )
     in
       Just
@@ -130,6 +133,18 @@ buildOptimizedLoop cond recId recUpdate others = do
         , fastLoop
         ]
 
+allocRuTemps :: Set String -> Int -> Array PyIdent
+allocRuTemps used0 count = go 0 0 used0 []
+  where
+  go done n used acc
+    | done >= count = acc
+    | otherwise =
+        let
+          name = "_ru" <> show n
+        in
+          if Set.member name used then go done (n + 1) used acc
+          else go (done + 1) (n + 1) (Set.insert name used) (Array.snoc acc (PyGenIdent name))
+
 -- | Extract nested `{**base, k: v, ...}` updates anchored strictly at `expectedBase`.
 extractUpdates
   :: PyExpr
@@ -137,9 +152,12 @@ extractUpdates
   -> PyExpr
   -> Maybe { cloneTree :: CloneTree, leaves :: Array LeafUpdate }
 extractUpdates expectedBase path = case _ of
-  PyDictUpdate base pairs | samePath expectedBase base && not (Array.null pairs) ->
-    foldl step (Just { children: [], leaves: [] }) pairs <#> \acc ->
-      { cloneTree: CloneNode acc.children, leaves: acc.leaves }
+  PyDictUpdate base pairs
+    | samePath expectedBase base
+    , not (Array.null pairs)
+    , Set.size (Set.fromFoldable (map (\(Tuple k _) -> k) pairs)) == Array.length pairs ->
+        foldl step (Just { children: [], leaves: [] }) pairs <#> \acc ->
+          { cloneTree: CloneNode acc.children, leaves: acc.leaves }
   _ -> Nothing
   where
   step mbAcc (Tuple key val) = do
@@ -218,6 +236,26 @@ extractRecPath key = case _ of
 mentionsVar :: String -> PyExpr -> Boolean
 mentionsVar key expr = Set.member key (exprRefs Set.empty expr)
 
+collectStmtNames :: Set String -> PyStmt -> Set String
+collectStmtNames acc = case _ of
+  PyDef d ->
+    foldl collectStmtNames
+      ( foldl (\a p -> Set.insert (identToString p) a) (Set.insert (identToString d.name) acc)
+          d.params
+      )
+      d.body
+  PyAssign l r -> exprRefs (exprRefs acc l) r
+  PyReturn (Just e) -> exprRefs acc e
+  PyExprStmt e -> exprRefs acc e
+  PyIf c t f -> foldl collectStmtNames (foldl collectStmtNames (exprRefs acc c) t) f
+  PyWhile c b -> foldl collectStmtNames (exprRefs acc c) b
+  PyForRange v lo hi b ->
+    foldl collectStmtNames (exprRefs (exprRefs (Set.insert (identToString v) acc) lo) hi) b
+  PyForIn v it b -> foldl collectStmtNames (exprRefs (Set.insert (identToString v) acc) it) b
+  PyRaise e -> exprRefs acc e
+  PyNonlocal ids -> foldl (\a id_ -> Set.insert (identToString id_) a) acc ids
+  _ -> acc
+
 exprRefs :: Set String -> PyExpr -> Set String
 exprRefs acc = case _ of
   PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) acc
@@ -229,7 +267,7 @@ exprRefs acc = case _ of
   PyIndex e i -> exprRefs (exprRefs acc e) i
   PyCall f xs -> foldl exprRefs (exprRefs acc f) xs
   PyRuntimeCall _ xs -> foldl exprRefs acc xs
-  PyLambda _ b -> exprRefs acc b
+  PyLambda ps b -> foldl (\a p -> Set.insert (identToString p) a) (exprRefs acc b) ps
   PyUnary _ e -> exprRefs acc e
   PyBinary _ a b -> exprRefs (exprRefs acc a) b
   PyTernary c t f -> exprRefs (exprRefs (exprRefs acc c) t) f

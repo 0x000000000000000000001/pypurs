@@ -128,6 +128,26 @@ litToPy = case _ of
   LitString s -> PyStr s
   _ -> PyInt 0
 
+emitConstStep
+  :: BackendOperator2
+  -> PyIdent
+  -> (PyExpr -> PyExpr)
+  -> PyExpr
+  -> CodegenEnv
+  -> Tuple (Array PyStmt) CodegenEnv
+emitConstStep op2 accId comb valExpr env =
+  if op2 == OpBooleanAnd || op2 == OpBooleanOr then
+    let
+      Tuple valId env1 = genFresh "tv" env
+    in
+      Tuple
+        [ PyAssign (localVar valId) valExpr
+        , PyAssign (localVar accId) (comb (localVar valId))
+        ]
+        env1
+  else
+    Tuple [ PyAssign (localVar accId) (comb valExpr) ] env
+
 emitConstFold
   :: CodegenEnv
   -> ArrayCallbacks
@@ -147,7 +167,8 @@ emitConstFold env@(CodegenEnv e) cb op2 initLit fE xsE =
         let
           Tuple itemId env2 = freshName RefStrict a1.pId a1.pLvl env1
           rBody = cb.lowerExpr env2 a1.body
-          loopBody = rBody.stmts <> [ PyAssign (localVar accId) (comb rBody.expr) ]
+          Tuple assignStmts env3 = emitConstStep op2 accId comb rBody.expr rBody.env
+          loopBody = rBody.stmts <> assignStmts
         in
           { stmts:
               rXs.stmts
@@ -156,23 +177,24 @@ emitConstFold env@(CodegenEnv e) cb op2 initLit fE xsE =
                   , PyForIn (PyUserIdent itemId) rXs.expr loopBody
                   ]
           , expr: localVar accId
-          , env: rBody.env
+          , env: env3
           }
       Nothing ->
         let
           rf = cb.lowerExpr env1 fE
           Tuple fnv env2 = bindIfComplex "fn" rf.expr rf.env
           Tuple itemId env3 = genFresh "item" env2
-          loopBody = [ PyAssign (localVar accId) (comb (PyCall fnv.expr [ localVar itemId ])) ]
+          Tuple assignStmts env4 =
+            emitConstStep op2 accId comb (PyCall fnv.expr [ localVar itemId ]) env3
         in
           { stmts:
               rXs.stmts <> rf.stmts <> fnv.stmts
                 <>
                   [ PyAssign (localVar accId) (litToPy initLit)
-                  , PyForIn itemId rXs.expr loopBody
+                  , PyForIn itemId rXs.expr assignStmts
                   ]
           , expr: localVar accId
-          , env: env3
+          , env: env4
           }
 
 isMaybePure :: CodegenEnv -> TcoExpr -> Boolean

@@ -41,7 +41,6 @@ import Pypurs.PyPass.Int32Range.Interval
   , fitsI32
   , i32Full
   , i32Max
-  , i32Min
   , insertSafe
   , intersect
   , isWrap32
@@ -131,7 +130,7 @@ forRangeInterval env lo hi =
       _ -> (evalIntIv env lo).lo
     hiN = case hi of
       PyInt k -> Int.toNumber k - 1.0
-      _ -> min (i32Max - 1.0) ((evalIntIv env hi).hi - 1.0)
+      _ -> (evalIntIv env hi).hi - 1.0
   in
     { lo: loN, hi: max loN hiN }
 
@@ -222,41 +221,45 @@ refineCmp op env intVars a b = case op of
     PyVar (Qualified Nothing v), rhs | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: i32Min, hi: (evalIntIv env rhs).hi - 1.0 })
-          env
+        insertSafe k (intersect cur { lo: cur.lo, hi: (evalIntIv env rhs).hi - 1.0 }) env
     PyInt loK, PyVar (Qualified Nothing v) | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: Int.toNumber loK + 1.0, hi: i32Max }) env
+        insertSafe k (intersect cur { lo: Int.toNumber loK + 1.0, hi: cur.hi }) env
     _, _ -> env
   PyLte -> case a, b of
     PyVar (Qualified Nothing v), rhs | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: i32Min, hi: (evalIntIv env rhs).hi }) env
+        insertSafe k (intersect cur { lo: cur.lo, hi: (evalIntIv env rhs).hi }) env
     PyInt loK, PyVar (Qualified Nothing v) | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: Int.toNumber loK, hi: i32Max }) env
+        insertSafe k (intersect cur { lo: Int.toNumber loK, hi: cur.hi }) env
     _, _ -> env
   PyGt -> case a, b of
     PyVar (Qualified Nothing v), rhs | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: (evalIntIv env rhs).lo + 1.0, hi: i32Max })
-          env
+        insertSafe k (intersect cur { lo: (evalIntIv env rhs).lo + 1.0, hi: cur.hi }) env
     _, _ -> env
   PyGte -> case a, b of
     PyVar (Qualified Nothing v), rhs | Set.member (identToString v) intVars ->
       let
         k = identToString v
+        cur = lookupInt env k
       in
-        insertSafe k (intersect (lookupInt env k) { lo: (evalIntIv env rhs).lo, hi: i32Max }) env
+        insertSafe k (intersect cur { lo: (evalIntIv env rhs).lo, hi: cur.hi }) env
     _, _ -> env
   PyNeq -> case a, b of
     PyVar (Qualified Nothing v), PyInt c | Set.member (identToString v) intVars ->

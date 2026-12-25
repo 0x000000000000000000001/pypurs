@@ -101,10 +101,53 @@ fuseMaybeMatch vId cond val = case _ of
   finish nothingExpr justExpr =
     if mentionsExpr key nothingExpr || not (isPureMaybeVal val) then Nothing
     else if countRawVar key justExpr == 1 && countPayloadUse vId justExpr == 1 then
-      Just (PyTernary cond (replacePayload vId val justExpr) nothingExpr)
+      if readsHeap val && hasCallOrLambda justExpr then Nothing
+      else Just (PyTernary cond (replacePayload vId val justExpr) nothingExpr)
     else if countRawVar key justExpr == 0 then
-      Just (PyTernary cond justExpr nothingExpr)
+      if readsHeap val then Nothing
+      else Just (PyTernary cond justExpr nothingExpr)
     else Nothing
+
+-- | True if evaluating `expr` reads mutable heap state (`PyIndex` or `PyAttr`).
+readsHeap :: PyExpr -> Boolean
+readsHeap = go
+  where
+  go = case _ of
+    PyIndex _ _ -> true
+    PyAttr _ _ -> true
+    PyList xs -> Array.any go xs
+    PyTuple xs -> Array.any go xs
+    PyDict ps -> Array.any (\(Tuple _ v) -> go v) ps
+    PyDictUpdate b ps -> go b || Array.any (\(Tuple _ v) -> go v) ps
+    PyCall f xs -> go f || Array.any go xs
+    PyRuntimeCall _ xs -> Array.any go xs
+    PyLambda _ b -> go b
+    PyUnary _ e -> go e
+    PyBinary _ a b -> go a || go b
+    PyTernary c t f -> go c || go t || go f
+    PyTypeIs e _ -> go e
+    _ -> false
+
+-- | True if `expr` contains a call (potentially mutating heap) or a lambda
+-- | (which would defer a substituted heap read until later invocation).
+hasCallOrLambda :: PyExpr -> Boolean
+hasCallOrLambda = go
+  where
+  go = case _ of
+    PyCall _ _ -> true
+    PyRuntimeCall _ _ -> true
+    PyLambda _ _ -> true
+    PyList xs -> Array.any go xs
+    PyTuple xs -> Array.any go xs
+    PyDict ps -> Array.any (\(Tuple _ v) -> go v) ps
+    PyDictUpdate b ps -> go b || Array.any (\(Tuple _ v) -> go v) ps
+    PyAttr e _ -> go e
+    PyIndex a i -> go a || go i
+    PyUnary _ e -> go e
+    PyBinary _ a b -> go a || go b
+    PyTernary c t f -> go c || go t || go f
+    PyTypeIs e _ -> go e
+    _ -> false
 
 -- | Conservative purity check: ensure `val` has no calls/side effects (e.g.
 -- | `arr.pop()`) before dropping it or moving it across sibling expressions.
@@ -250,7 +293,7 @@ finishMaybeIf vId cond val nothingStmts justStmts =
         if rawCount == 0 then
           let
             justStmts' =
-              if isPureMaybeVal val then justStmts
+              if isPureMaybeVal val && not (readsHeap val) then justStmts
               else Array.cons (PyExprStmt val) justStmts
           in
             Just (PyIf cond justStmts' nothingStmts)

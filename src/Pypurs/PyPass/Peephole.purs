@@ -13,6 +13,7 @@ import Data.Array as Array
 import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Set as Set
+import Data.String.CodePoints as SCP
 import Data.Tuple (Tuple(..))
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyModule, PyStmt(..), PyUnaryOp(..))
 import Pypurs.PyPass.Peephole.Compare (eqAtom, fuseCompareBlock)
@@ -129,22 +130,22 @@ simpBinary op a b = case op of
   PyLt -> case a, b of
     PyInt x, PyInt y -> PyBool (x < y)
     PyBool x, PyBool y -> PyBool (x < y)
-    PyStr x, PyStr y -> PyBool (x < y)
+    PyStr x, PyStr y -> PyBool (comparePyStr x y == LT)
     _, _ -> PyBinary op a b
   PyLte -> case a, b of
     PyInt x, PyInt y -> PyBool (x <= y)
     PyBool x, PyBool y -> PyBool (x <= y)
-    PyStr x, PyStr y -> PyBool (x <= y)
+    PyStr x, PyStr y -> PyBool (comparePyStr x y /= GT)
     _, _ -> PyBinary op a b
   PyGt -> case a, b of
     PyInt x, PyInt y -> PyBool (x > y)
     PyBool x, PyBool y -> PyBool (x > y)
-    PyStr x, PyStr y -> PyBool (x > y)
+    PyStr x, PyStr y -> PyBool (comparePyStr x y == GT)
     _, _ -> PyBinary op a b
   PyGte -> case a, b of
     PyInt x, PyInt y -> PyBool (x >= y)
     PyBool x, PyBool y -> PyBool (x >= y)
-    PyStr x, PyStr y -> PyBool (x >= y)
+    PyStr x, PyStr y -> PyBool (comparePyStr x y /= LT)
     _, _ -> PyBinary op a b
   PyOr -> case a, b of
     PyBinary PyLt x1 y1, PyBinary PyEq x2 y2 | eqAtom x1 x2 && eqAtom y1 y2 ->
@@ -159,6 +160,10 @@ simpBinary op a b = case op of
     PyBool false, _ -> PyBool false
     _, _ -> PyBinary op a b
   _ -> PyBinary op a b
+
+-- | Compare strings by Unicode code point order to match CPython UCS-4 `<`.
+comparePyStr :: String -> String -> Ordering
+comparePyStr x y = compare (SCP.toCodePointArray x) (SCP.toCodePointArray y)
 
 simpTernary :: PyExpr -> PyExpr -> PyExpr -> PyExpr
 simpTernary c t f = case c, t, f of

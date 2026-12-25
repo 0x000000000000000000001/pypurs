@@ -17,27 +17,31 @@ import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyIdent(..), PyModule, PyStmt(.
 import PureScript.Backend.Optimizer.CoreFn (Qualified(..))
 
 optimizeModule :: PyModule -> PyModule
-optimizeModule mod = mod { decls = map optStmt mod.decls }
+optimizeModule mod = mod { decls = map (optStmt Set.empty) mod.decls }
 
-optStmt :: PyStmt -> PyStmt
-optStmt = case _ of
-  PyDef d -> PyDef (d { body = optBlock d.body })
-  PyIf c t f -> PyIf c (map optStmt t) (map optStmt f)
-  PyWhile c b -> PyWhile c (map optStmt b)
-  PyForRange v lo hi b -> PyForRange v lo hi (map optStmt b)
-  PyForIn v it b -> PyForIn v it (map optStmt b)
+optStmt :: Set String -> PyStmt -> PyStmt
+optStmt outerUsed = case _ of
+  PyDef d ->
+    let
+      used = collectStmtNames outerUsed (PyDef d)
+    in
+      PyDef (d { body = optBlock used d.body })
+  PyIf c t f -> PyIf c (map (optStmt outerUsed) t) (map (optStmt outerUsed) f)
+  PyWhile c b -> PyWhile c (map (optStmt outerUsed) b)
+  PyForRange v lo hi b -> PyForRange v lo hi (map (optStmt outerUsed) b)
+  PyForIn v it b -> PyForIn v it (map (optStmt outerUsed) b)
   other -> other
 
-optBlock :: Array PyStmt -> Array PyStmt
-optBlock stmts =
+optBlock :: Set String -> Array PyStmt -> Array PyStmt
+optBlock used stmts =
   let
-    recursed = map optStmt stmts
+    recursed = map (optStmt used) stmts
   in
     case recursed of
       [ loop@(PyWhile (PyBool true) body) ] ->
         case tryScalarInduction body of
           Just fastStmt -> [ fastStmt, loop ]
-          Nothing -> case tryThunkFusion body of
+          Nothing -> case tryThunkFusion used body of
             Just fastStmt -> [ fastStmt, loop ]
             Nothing -> case tryAdditiveCountLoop body of
               Just fastStmt -> [ fastStmt, loop ]
@@ -109,6 +113,7 @@ tryScalarInduction body = case stripCont body of
     | (cmp == PyEq || cmp == PyLte)
         && nId == nL
         && accId == accL
+        && nId /= accId
         && isDecByOne nId nNext ->
         let
           nKey = identToString nId
@@ -149,8 +154,8 @@ isTotalStepAtom = case _ of
 -- | Match counted nested 0-arg thunk-chain TCO loop:
 -- |   if n == 0: return th
 -- |   (n, th) = (i32(n - 1), (lambda th: (lambda u: body(th(UNIT))))(th))
-tryThunkFusion :: Array PyStmt -> Maybe PyStmt
-tryThunkFusion body = case stripCont body of
+tryThunkFusion :: Set String -> Array PyStmt -> Maybe PyStmt
+tryThunkFusion used body = case stripCont body of
   [ PyIf (PyBinary cmp (PyVar (Qualified Nothing nId)) (PyInt 0))
       [ PyReturn (Just (PyVar (Qualified Nothing thId))) ]
       []
@@ -160,55 +165,74 @@ tryThunkFusion body = case stripCont body of
     | (cmp == PyEq || cmp == PyLte)
         && nId == nL
         && thId == thL
+        && nId /= thId
         && isDecByOne nId nNext ->
         case unwrapThunkStep thId thNext of
           Just { param, bodyExpr } ->
             let
               nKey = identToString nId
               thKey = identToString thId
+              pKey = identToString param
               refs = exprRefs Set.empty bodyExpr
             in
-              if Set.member nKey refs then Nothing
-              else if countVarRefs thKey bodyExpr == 1 && countThunkCall thId bodyExpr == 1 then
-                let
-                  vId = PyGenIdent "_tv"
-                  kId = PyGenIdent "_tk"
-                  fusedId = PyGenIdent "_fused"
-                  vVar = PyVar (Qualified Nothing vId)
-                  kVar = PyVar (Qualified Nothing kId)
-                  nVar = PyVar (Qualified Nothing nId)
-                  thVar = PyVar (Qualified Nothing thId)
-                  stepExpr = replaceThunkCall thId vVar bodyExpr
-                  fusedBody = case matchAffineAdd vId stepExpr of
-                    Just step | not (Set.member (identToString vId) (exprRefs Set.empty step)) ->
-                      [ PyReturn
-                          ( Just
-                              ( inlineI32
-                                  ( PyBinary PyAdd (PyCall thVar [ PyUnit ])
-                                      (PyBinary PyMul nVar step)
-                                  )
-                              )
-                          )
-                      ]
-                    _ ->
-                      [ PyAssign vVar (PyCall thVar [ PyUnit ])
-                      , PyAssign kVar nVar
-                      , PyWhile (PyBinary PyGt kVar (PyInt 0))
-                          [ PyAssign vVar stepExpr
-                          , PyAssign kVar (PyBinary PySub kVar (PyInt 1))
-                          ]
-                      , PyReturn (Just vVar)
-                      ]
-                  fusedDef = PyDef { name: fusedId, params: [ param ], body: fusedBody }
-                in
-                  Just
-                    ( PyIf (PyBinary PyGte nVar (PyInt 0))
-                        [ fusedDef, PyReturn (Just (PyVar (Qualified Nothing fusedId))) ]
-                        []
-                    )
+              if
+                Set.member nKey refs || pKey == nKey || pKey == thKey then Nothing
+              else if
+                countVarRefs thKey bodyExpr == 1
+                  && countThunkCall thId bodyExpr == 1
+                  && countUncondThunkCall thId bodyExpr == 1 then
+                Just
+                  (buildFusedThunk (Set.union used (Set.insert pKey refs)) nId thId param bodyExpr)
               else Nothing
           Nothing -> Nothing
   _ -> Nothing
+
+buildFusedThunk :: Set String -> PyIdent -> PyIdent -> PyIdent -> PyExpr -> PyStmt
+buildFusedThunk used0 nId thId param bodyExpr =
+  let
+    Tuple vId used1 = freshGenName used0 "_tv"
+    Tuple kId used2 = freshGenName used1 "_tk"
+    Tuple fusedId _ = freshGenName used2 "_fused"
+    vVar = PyVar (Qualified Nothing vId)
+    kVar = PyVar (Qualified Nothing kId)
+    nVar = PyVar (Qualified Nothing nId)
+    thVar = PyVar (Qualified Nothing thId)
+    stepExpr = replaceThunkCall thId vVar bodyExpr
+    affineStep = case matchAffineAdd vId stepExpr of
+      Just step | not (Set.member (identToString vId) (exprRefs Set.empty step)) -> Just step
+      _ -> Nothing
+    guardOp = case affineStep of
+      Just step | not (isTotalStepAtom step) -> PyGt
+      _ -> PyGte
+    fusedBody = case affineStep of
+      Just step ->
+        [ PyReturn
+            (Just (inlineI32 (PyBinary PyAdd (PyCall thVar [ PyUnit ]) (PyBinary PyMul nVar step))))
+        ]
+      Nothing ->
+        [ PyAssign vVar (PyCall thVar [ PyUnit ])
+        , PyAssign kVar nVar
+        , PyWhile (PyBinary PyGt kVar (PyInt 0))
+            [ PyAssign vVar stepExpr, PyAssign kVar (PyBinary PySub kVar (PyInt 1)) ]
+        , PyReturn (Just vVar)
+        ]
+    fusedDef = PyDef { name: fusedId, params: [ param ], body: fusedBody }
+  in
+    PyIf (PyBinary guardOp nVar (PyInt 0))
+      [ fusedDef, PyReturn (Just (PyVar (Qualified Nothing fusedId))) ]
+      []
+
+freshGenName :: Set String -> String -> Tuple PyIdent (Set String)
+freshGenName used base =
+  if not (Set.member base used) then Tuple (PyGenIdent base) (Set.insert base used)
+  else go 0
+  where
+  go n =
+    let
+      cand = base <> show n
+    in
+      if Set.member cand used then go (n + 1)
+      else Tuple (PyGenIdent cand) (Set.insert cand used)
 
 unwrapThunkStep :: PyIdent -> PyExpr -> Maybe { param :: PyIdent, bodyExpr :: PyExpr }
 unwrapThunkStep thId = case _ of
@@ -289,6 +313,28 @@ countThunkCall thId = go
     PyTypeIs e _ -> go e
     _ -> 0
 
+countUncondThunkCall :: PyIdent -> PyExpr -> Int
+countUncondThunkCall thId = go
+  where
+  go = case _ of
+    PyCall (PyVar (Qualified Nothing id_)) [ PyUnit ] | id_ == thId -> 1
+    PyList xs -> foldl (\a x -> a + go x) 0 xs
+    PyTuple xs -> foldl (\a x -> a + go x) 0 xs
+    PyDict ps -> foldl (\a (Tuple _ x) -> a + go x) 0 ps
+    PyDictUpdate b ps -> foldl (\a (Tuple _ x) -> a + go x) (go b) ps
+    PyAttr e _ -> go e
+    PyIndex e i -> go e + go i
+    PyCall f xs -> foldl (\a x -> a + go x) (go f) xs
+    PyRuntimeCall _ xs -> foldl (\a x -> a + go x) 0 xs
+    PyLambda _ _ -> 0
+    PyUnary _ e -> go e
+    PyBinary PyAnd a _ -> go a
+    PyBinary PyOr a _ -> go a
+    PyBinary _ a b -> go a + go b
+    PyTernary c _ _ -> go c
+    PyTypeIs e _ -> go e
+    _ -> 0
+
 replaceThunkCall :: PyIdent -> PyExpr -> PyExpr -> PyExpr
 replaceThunkCall thId repl = go
   where
@@ -309,6 +355,26 @@ replaceThunkCall thId repl = go
     PyTypeIs e q -> PyTypeIs (go e) q
     other -> other
 
+collectStmtNames :: Set String -> PyStmt -> Set String
+collectStmtNames acc = case _ of
+  PyDef d ->
+    foldl collectStmtNames
+      ( foldl (\a p -> Set.insert (identToString p) a) (Set.insert (identToString d.name) acc)
+          d.params
+      )
+      d.body
+  PyAssign l r -> exprRefs (exprRefs acc l) r
+  PyReturn (Just e) -> exprRefs acc e
+  PyExprStmt e -> exprRefs acc e
+  PyIf c t f -> foldl collectStmtNames (foldl collectStmtNames (exprRefs acc c) t) f
+  PyWhile c b -> foldl collectStmtNames (exprRefs acc c) b
+  PyForRange v lo hi b ->
+    foldl collectStmtNames (exprRefs (exprRefs (Set.insert (identToString v) acc) lo) hi) b
+  PyForIn v it b -> foldl collectStmtNames (exprRefs (Set.insert (identToString v) acc) it) b
+  PyRaise e -> exprRefs acc e
+  PyNonlocal ids -> foldl (\a id_ -> Set.insert (identToString id_) a) acc ids
+  _ -> acc
+
 exprRefs :: Set String -> PyExpr -> Set String
 exprRefs acc = case _ of
   PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) acc
@@ -320,7 +386,7 @@ exprRefs acc = case _ of
   PyIndex e i -> exprRefs (exprRefs acc e) i
   PyCall f xs -> foldl exprRefs (exprRefs acc f) xs
   PyRuntimeCall _ xs -> foldl exprRefs acc xs
-  PyLambda _ b -> exprRefs acc b
+  PyLambda ps b -> foldl (\a p -> Set.insert (identToString p) a) (exprRefs acc b) ps
   PyUnary _ e -> exprRefs acc e
   PyBinary _ a b -> exprRefs (exprRefs acc a) b
   PyTernary c t f -> exprRefs (exprRefs (exprRefs acc c) t) f
