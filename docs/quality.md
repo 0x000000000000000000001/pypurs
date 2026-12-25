@@ -1,6 +1,6 @@
-# Quality record (`v1.0.0`)
+# Quality record (`v1.1.0`)
 
-This record summarizes the empirical verification gates executed for `pypurs` `v1.0.0`.
+This record summarizes the empirical verification gates executed for `pypurs` `v1.1.0`.
 
 ## Compiler and static checks
 

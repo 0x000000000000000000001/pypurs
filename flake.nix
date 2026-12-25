@@ -50,7 +50,7 @@
       packages = forAllSystems (system:
         let
           pkgs = nixpkgsFor.${system};
-          version = "1.0.0";
+          version = "1.1.0";
 
           pypurs = pkgs.mkSpagoDerivation {
             pname = "pypurs";
@@ -140,7 +140,7 @@
 
           smoke = pkgs.runCommand "pypurs-smoke" { } ''
             ${self.packages.${system}.default}/bin/pypurs --version > version.log
-            grep -q 'pypurs 1.0.0' version.log
+            grep -q 'pypurs 1.1.0' version.log
             ${self.packages.${system}.default}/bin/pypurs --help > help.log
             grep -q 'Usage:' help.log
             if ${self.packages.${system}.default}/bin/pypurs --from-corefn --output missing-corefn 2> err.log; then

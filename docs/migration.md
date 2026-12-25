@@ -13,7 +13,7 @@ Pure PureScript modules compile directly with `pypurs` without modification. Pur
 In `spago.yaml`, add `workspace.extraPackages` entries for every FFI library your project depends on (`prelude`, `effect`, `console`, `arrays`, `strings`, `aff`, `node-*`, ...):
 
 <!-- pypurs:libraries-migration:start -->
-Pinned revisions for `v1.0.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/pypurs/blob/v1.0.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 58 pinned core ports):
+Pinned revisions for `v1.1.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/pypurs/blob/v1.1.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 58 pinned core ports):
 
 ```yaml
 workspace:

@@ -9,7 +9,7 @@ Every port repository tracks upstream PureScript Registry `77.10.1` on its `upst
 ## Pinned core ports
 
 <!-- pypurs:libraries-catalog:start -->
-Pinned revisions for `v1.0.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/pypurs/blob/v1.0.0/bootstrap-sources.json) (58 core ports):
+Pinned revisions for `v1.1.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/pypurs/blob/v1.1.0/bootstrap-sources.json) (58 core ports):
 
 <details>
 <summary>Copy-pasteable <code>workspace.extraPackages</code> snippet (all 58 pinned core ports)</summary>

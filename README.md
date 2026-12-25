@@ -89,17 +89,17 @@ Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-ls
 <summary>Pin a version, download manually, or use Nix / npm / uv / --from-corefn</summary>
 
 <!-- pypurs:install:start -->
-Pin a specific version (`1.0.0`; `install.sh` verifies SHA-256 automatically):
+Pin a specific version (`1.1.0`; `install.sh` verifies SHA-256 automatically):
 
 ```bash
 # Installer script
-curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | PYPURS_VERSION=1.0.0 sh
+curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | PYPURS_VERSION=1.1.0 sh
 
 # Optional npm package (JS host on Node.js 20+, for Spago/npm workspaces)
-npm install --save-dev --save-exact --ignore-scripts pypurs@1.0.0
+npm install --save-dev --save-exact --ignore-scripts pypurs@1.1.0
 
 # Nix flake (see docs/nix.md)
-nix run github:0x000000000000000000001/pypurs/v1.0.0 -- --version
+nix run github:0x000000000000000000001/pypurs/v1.1.0 -- --version
 
 # Run inside a uv / pyproject.toml virtual environment (for NumPy, PyTorch, httpx, ...)
 uv run python output/Main/main.py
@@ -108,10 +108,10 @@ uv run python output/Main/main.py
 pypurs --from-corefn --output output --main Main
 
 # Source checkout
-git clone https://github.com/0x000000000000000000001/pypurs.git && cd pypurs && git checkout v1.0.0
+git clone https://github.com/0x000000000000000000001/pypurs.git && cd pypurs && git checkout v1.1.0
 ```
 
-- **Manual binary:** download `pypurs-1.0.0-<target>` and its `-SHA256SUMS` from [release `v1.0.0`](https://github.com/0x000000000000000000001/pypurs/releases/tag/v1.0.0) (or [all releases](https://github.com/0x000000000000000000001/pypurs/releases)), verify, `chmod +x`, and place on `PATH` as `pypurs`.
+- **Manual binary:** download `pypurs-1.1.0-<target>` and its `-SHA256SUMS` from [release `v1.1.0`](https://github.com/0x000000000000000000001/pypurs/releases/tag/v1.1.0) (or [all releases](https://github.com/0x000000000000000000001/pypurs/releases)), verify, `chmod +x`, and place on `PATH` as `pypurs`.
 <!-- pypurs:install:end -->
 
 - **PyPI dependencies:** pure PureScript apps (including `Aff`, `UUID`, `JSON`, and `node-http` / `sqlite3`) require zero PyPI packages. When calling Python ecosystems like `numpy`, `torch`, `polars`, or `httpx`, manage them in a standard `pyproject.toml` with `uv` or `pip`.
@@ -121,7 +121,7 @@ git clone https://github.com/0x000000000000000000001/pypurs.git && cd pypurs && 
 <!-- pypurs:source-version:start -->
 For installation, start with the [latest published release](https://github.com/0x000000000000000000001/pypurs/releases/latest)
 and the guides at its tag. This guide targets the version in this checkout:
-`pypurs@1.0.0`.
+`pypurs@1.1.0`.
 <!-- pypurs:source-version:end -->
 
 </details>
@@ -174,7 +174,7 @@ Python dominates AI, machine learning, data engineering, scientific computing, a
 - **Fast incremental compilation and flexible deploys**: parallel modular codegen, binary cache v4 with early cutoff, targeted `.pyc` invalidation, `--dev --watch` rebuilds in `~0.12 s` on 2,711 modules, and modular or single-file `--bundle-only` output.
 - **Ergonomic, idiomatic Python 3.12+ FFI**: bind ordinary `def`, `async def`, PEP 695 generic functions, and `@pypurs_export` directly, with no `$exports` or callback boilerplate.
 - **Zero Node.js, zero npm, zero `purs`**: just `pypurs` and Python `3.12+`.
-- **Production-ready (`v1.0.0`)**: validated across 322/322 upstream PureScript passing fixtures, multi-type optimization tests, 58/58 `pypurs-*` library suites, a runnable HTTP + SQLite API, a 1,228-module self-compile corpus, and the 2,711-module `b8x` workspace with JS == Native byte-for-byte output identity ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).
+- **Production-ready (`v1.1.0`)**: validated across 322/322 upstream PureScript passing fixtures, multi-type optimization tests, 58/58 `pypurs-*` library suites, a runnable HTTP + SQLite API, a 1,228-module self-compile corpus, and the 2,711-module `b8x` workspace with JS == Native byte-for-byte output identity ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).
 
 ## Idiomatic Python FFI
 
