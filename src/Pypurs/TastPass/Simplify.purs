@@ -22,7 +22,7 @@ import Pypurs.Budget as Budget
 import Pypurs.Foreign.PureFfi (PureFfiMap)
 import Pypurs.TastPass.Common.Freshen (freshLevel, freshenAbsM)
 import Pypurs.TastPass.Common.NeutralExpr (Binder, bounded, peel)
-import Pypurs.TastPass.Common.Scope (hasFreeLevel, maxLevel, renameLevel)
+import Pypurs.TastPass.Common.Scope (hasFreeLevel, maxLevel, renameLevelWithIdent)
 import Pypurs.TastPass.Simplify.EtaLift as EtaLift
 import Pypurs.TastPass.Simplify.Let
   ( LetCallbacks
@@ -168,7 +168,7 @@ stepApp env fuel expr fn args =
         Tuple l' inner' <-
           if argsFree then do
             fresh <- freshLevel
-            pure (Tuple fresh (renameLevel l fresh inner))
+            pure (Tuple fresh (renameLevelWithIdent l id fresh inner))
           else pure (Tuple l inner)
         applied <- step env (fuel - 1) (NeutralExpr (App inner' args))
         stepLet env (fuel - 1) id l' v applied
@@ -339,14 +339,16 @@ floatCommonBranchAbs env fuel pairs def orig
                   let
                     taken = A.take minArity arm.params
                     leftover = A.drop minArity arm.params
-                    subbed = A.foldl
-                      (\e (Tuple (Tuple _ oldL) (Tuple _ newL)) -> renameLevel oldL newL e)
-                      arm.body
-                      (A.zip taken freshParams)
+                    armBody = case NEA.fromArray leftover of
+                      Just ne -> NeutralExpr (Abs ne arm.body)
+                      Nothing -> arm.body
                   in
-                    case NEA.fromArray leftover of
-                      Just ne -> NeutralExpr (Abs ne subbed)
-                      Nothing -> subbed
+                    A.foldr
+                      ( \(Tuple (Tuple _ oldL) (Tuple newMbId newL)) e ->
+                          renameLevelWithIdent oldL newMbId newL e
+                      )
+                      armBody
+                      (A.zip taken freshParams)
               case
                 NEA.fromArray freshParams,
                 NEA.fromArray (map (\(Tuple c a) -> Pair c (rebindArm a)) armList)

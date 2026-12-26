@@ -28,7 +28,7 @@ import Pypurs.TastPass.Common.Scope
   , exprSizeCap
   , freeLevels
   , hasFreeLevel
-  , renameLevel
+  , renameLevelWithIdent
   , replaceLevelWithExpr
   , traverseNonShadowed
   )
@@ -127,7 +127,7 @@ stepLet cb env fuel ident lvl val body
         Tuple l2' v2' <-
           if l2 == lvl || hasFreeLevel l2 body then do
             fresh <- freshLevel
-            pure (Tuple fresh (renameLevel l2 fresh v2))
+            pure (Tuple fresh (renameLevelWithIdent l2 id2 fresh v2))
           else pure (Tuple l2 v2)
         inner <- stepLet cb env (fuel - 1) ident lvl v2' body
         stepLet cb env (fuel - 1) id2 l2' v1 inner
