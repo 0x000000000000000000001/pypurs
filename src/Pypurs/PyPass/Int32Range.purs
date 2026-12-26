@@ -40,23 +40,23 @@ import Pypurs.PyPass.Int32Range.Guard
   ( blockAlwaysExits
   , collectAssignedStmts
   , collectUnwrappedAssignedStmts
-  , isGuaranteedI32Rhs
   , lowerAssignStmt
+  , mayExceedI32Expr
   )
 import Pypurs.PyPass.Int32Range.Interval
   ( Interval
   , RangeEnv
+  , addHi
   , evalIntIv
   , fitsExactF64Mul
   , fitsI32
-  , i32Full
   , i32Max
   , insertSafe
-  , intersect
   , isWrap32
   , joinIv
   , lookupInt
   , unboundedIv
+  , unboundedVars
   , unwrapWrap32
   , wrap32
   )
@@ -75,30 +75,50 @@ emptyFlow = { ranges: Map.empty, conds: Map.empty, copies: Map.empty }
 optimizeModule :: PyModule -> PyModule
 optimizeModule mod = mod { decls = optStmts false emptyFlow Set.empty mod.decls }
 
-optDef :: { name :: PyIdent, params :: Array PyIdent, body :: Array PyStmt } -> PyStmt
-optDef d =
+optDefWith
+  :: FlowState -> { name :: PyIdent, params :: Array PyIdent, body :: Array PyStmt } -> PyStmt
+optDefWith flow0 d =
   let
     intVars = collectIntVarsStmts Set.empty d.body
   in
-    PyDef (d { body = optStmts true emptyFlow intVars d.body })
+    PyDef (d { body = optStmts true flow0 intVars d.body })
 
-optStmts :: Boolean -> FlowState -> Set String -> Array PyStmt -> Array PyStmt
-optStmts inDef flow0 intVars stmts = (foldl step { flow: flow0, out: [] } stmts).out
+unboundedOnlyFlow :: FlowState -> Set String -> FlowState
+unboundedOnlyFlow flow exclude =
+  { ranges: Map.filterWithKey (\k iv -> not (Set.member k exclude) && not (fitsI32 iv)) flow.ranges
+  , conds: Map.empty
+  , copies: Map.empty
+  }
+
+optStmtsFlow
+  :: Boolean
+  -> FlowState
+  -> Set String
+  -> Array PyStmt
+  -> { flow :: FlowState, stmts :: Array PyStmt }
+optStmtsFlow inDef flow0 intVars stmts = foldl step { flow: flow0, stmts: [] } stmts
   where
   step st stmt =
     let
       r = optStmt inDef st.flow intVars stmt
     in
-      { flow: r.flow, out: st.out <> r.stmts }
+      { flow: r.flow, stmts: st.stmts <> r.stmts }
+
+optStmts :: Boolean -> FlowState -> Set String -> Array PyStmt -> Array PyStmt
+optStmts inDef flow0 intVars stmts = (optStmtsFlow inDef flow0 intVars stmts).stmts
 
 optStmt
   :: Boolean -> FlowState -> Set String -> PyStmt -> { flow :: FlowState, stmts :: Array PyStmt }
 optStmt inDef flow intVars = case _ of
-  PyDef d -> { flow, stmts: [ optDef d ] }
+  PyDef d ->
+    let
+      exclude = Set.insert (identToString d.name) (Set.fromFoldable (map identToString d.params))
+    in
+      { flow, stmts: [ optDefWith (unboundedOnlyFlow flow exclude) d ] }
   PyAssign lhs rhs ->
     let
       rhs' = optExpr flow intVars rhs
-      flow' = updateFlowOnAssign flow intVars lhs rhs'
+      flow' = updateFlowOnAssign flow intVars lhs rhs rhs'
       stmts = case lhs of
         PyVar (Qualified Nothing lhsId) | inDef ->
           lowerAssignStmt (optIntSub flow intVars) (evalIntIv flow.ranges) lhsId rhs'
@@ -110,25 +130,27 @@ optStmt inDef flow intVars = case _ of
   PyIf c t f -> optIfStmt inDef flow intVars c t f
   PyWhile c b ->
     let
-      flowLoop = dropFlowBlocks flow Set.empty b
+      flowLoop = dropFlowBlocks flow Set.empty Set.empty b
       c' = optExpr flowLoop intVars c
       b' = optStmts inDef (refineFlowCond true flowLoop intVars c') intVars b
     in
       { flow: flowLoop, stmts: [ PyWhile c' b' ] }
   PyForRange v lo hi b ->
     let
+      vKey = identToString v
       lo' = optExpr flow intVars lo
       hi' = optExpr flow intVars hi
-      flowBase = dropFlowBlocks flow (Set.singleton (identToString v)) b
-      rangesBody = Map.insert (identToString v) (forRangeInterval flow.ranges lo' hi')
-        flowBase.ranges
+      vIv = forRangeInterval flow.ranges lo' hi'
+      extraUnw = if fitsI32 vIv then Set.empty else Set.singleton vKey
+      flowBase = dropFlowBlocks flow (Set.singleton vKey) extraUnw b
+      rangesBody = Map.insert vKey vIv flowBase.ranges
       b' = optStmts inDef (flowBase { ranges = rangesBody }) intVars b
     in
       { flow: flowBase, stmts: [ PyForRange v lo' hi' b' ] }
   PyForIn v it b ->
     let
       it' = optExpr flow intVars it
-      flowBase = dropFlowBlocks flow (Set.singleton (identToString v)) b
+      flowBase = dropFlowBlocks flow (Set.singleton (identToString v)) Set.empty b
     in
       { flow: flowBase, stmts: [ PyForIn v it' (optStmts inDef flowBase intVars b) ] }
   PyRaise e -> { flow, stmts: [ PyRaise (optExpr flow intVars e) ] }
@@ -147,20 +169,22 @@ optIfStmt inDef flow intVars c t f =
     c' = optExpr flow intVars c
     flowThen = refineFlowCond true flow intVars c'
     flowElse = refineFlowCond false flow intVars c'
-    t' = optStmts inDef flowThen intVars t
-    f' = optStmts inDef flowElse intVars f
+    tRes = optStmtsFlow inDef flowThen intVars t
+    fRes = optStmtsFlow inDef flowElse intVars f
+    tExits = blockAlwaysExits tRes.stmts
+    fExits = blockAlwaysExits fRes.stmts
     flowAfter =
-      if Array.null f' && blockAlwaysExits t' then flowElse
-      else if blockAlwaysExits f' && not (Array.null f') then flowThen
+      if tExits && not fExits then fRes.flow
+      else if fExits && not tExits then tRes.flow
       else
         let
-          dropped = dropFlowBlocks flow Set.empty (t <> f)
+          dropped = dropFlowBlocks flow Set.empty Set.empty (t <> f)
         in
-          case extractIfCondFlag c' t' f' of
+          case extractIfCondFlag c' tRes.stmts fRes.stmts of
             Just (Tuple flag cs) -> dropped { conds = Map.insert flag cs dropped.conds }
             Nothing -> dropped
   in
-    { flow: flowAfter, stmts: [ PyIf c' t' f' ] }
+    { flow: flowAfter, stmts: [ PyIf c' tRes.stmts fRes.stmts ] }
 
 forRangeInterval :: RangeEnv -> PyExpr -> PyExpr -> Interval
 forRangeInterval env lo hi =
@@ -170,18 +194,21 @@ forRangeInterval env lo hi =
       _ -> (evalIntIv env lo).lo
     hiN = case hi of
       PyInt k -> Int.toNumber k - 1.0
-      _ -> (evalIntIv env hi).hi - 1.0
+      _ -> addHi (evalIntIv env hi).hi (-1.0)
   in
     { lo: loN, hi: max loN hiN }
 
-updateFlowOnAssign :: FlowState -> Set String -> PyExpr -> PyExpr -> FlowState
-updateFlowOnAssign flow intVars lhs rhs = case lhs of
+updateFlowOnAssign :: FlowState -> Set String -> PyExpr -> PyExpr -> PyExpr -> FlowState
+updateFlowOnAssign flow intVars lhs origRhs rhs = case lhs of
   PyVar (Qualified Nothing id_) ->
     let
       k = identToString id_
+      unw = unboundedVars flow.ranges
       ranges' = case knownExprInterval flow intVars rhs of
         Just iv -> insertSafe k iv flow.ranges
-        Nothing -> Map.delete k flow.ranges
+        Nothing ->
+          if mayExceedI32Expr unw origRhs then Map.insert k unboundedIv flow.ranges
+          else Map.delete k flow.ranges
       conds' = recordAssignCond flow.conds k rhs
       copies' = case rhs of
         PyVar (Qualified Nothing srcId) | Set.member (identToString srcId) intVars ->
@@ -192,22 +219,26 @@ updateFlowOnAssign flow intVars lhs rhs = case lhs of
   PyTuple xs ->
     let
       mut = collectAssignedStmts Set.empty [ PyAssign lhs rhs ]
-      ranges' = updateTupleRanges flow.ranges xs rhs
+      ranges' = updateTupleRanges flow.ranges xs origRhs
     in
       { ranges: ranges', conds: dropCondsFor flow.conds mut, copies: dropCopyFor flow.copies mut }
   _ -> flow
 
 updateTupleRanges :: RangeEnv -> Array PyExpr -> PyExpr -> RangeEnv
 updateTupleRanges env xs = case _ of
-  PyTuple ys -> foldl
-    ( \m (Tuple l r) -> case l of
-        PyVar (Qualified Nothing id_) ->
-          if isGuaranteedI32Rhs r then Map.delete (identToString id_) m
-          else Map.insert (identToString id_) unboundedIv m
-        _ -> m
-    )
-    env
-    (Array.zip xs ys)
+  PyTuple ys ->
+    let
+      unw = unboundedVars env
+    in
+      foldl
+        ( \m (Tuple l r) -> case l of
+            PyVar (Qualified Nothing id_) ->
+              if mayExceedI32Expr unw r then Map.insert (identToString id_) unboundedIv m
+              else Map.delete (identToString id_) m
+            _ -> m
+        )
+        env
+        (Array.zip xs ys)
   _ -> foldl
     ( \m e -> case e of
         PyVar (Qualified Nothing id_) -> Map.delete (identToString id_) m
@@ -222,6 +253,8 @@ knownExprInterval flow intVars = case _ of
   PyBinary PyMod _ (PyInt m) | m > 0 -> Just { lo: 0.0, hi: Int.toNumber (m - 1) }
   PyBinary PyBitAnd _ (PyInt m) | m >= 0 -> Just { lo: 0.0, hi: Int.toNumber m }
   PyBinary PyBitAnd (PyInt m) _ | m >= 0 -> Just { lo: 0.0, hi: Int.toNumber m }
+  PyBinary PyBitAnd _ (PyRaw "0xFFFFFFFF") -> Just { lo: 0.0, hi: 4294967295.0 }
+  PyBinary PyBitAnd (PyRaw "0xFFFFFFFF") _ -> Just { lo: 0.0, hi: 4294967295.0 }
   PyBinary PyShr a (PyInt s) | s >= 0 && s <= 31 ->
     Just (evalIntIv flow.ranges (PyBinary PyShr a (PyInt s)))
   PyCall (PyRaw "ord") [ _ ] -> Just { lo: 0.0, hi: 1114111.0 }
@@ -232,7 +265,10 @@ knownExprInterval flow intVars = case _ of
     ivT <- knownExprInterval (refineFlowCond true flow intVars c) intVars t
     ivF <- knownExprInterval (refineFlowCond false flow intVars c) intVars f
     pure (joinIv ivT ivF)
-  e | isWrap32 e -> Just (intersect i32Full (evalIntIv flow.ranges e))
+  e | isWrap32 e -> Just (evalIntIv flow.ranges e)
+  PyUnary PyNeg a | isKnownIntAtom intVars a -> Just (evalIntIv flow.ranges (PyUnary PyNeg a))
+  PyUnary PyBitNot a | isKnownIntAtom intVars a ->
+    Just (evalIntIv flow.ranges (PyUnary PyBitNot a))
   e | isIntArithExpr intVars e -> Just (evalIntIv flow.ranges e)
   _ -> Nothing
 
@@ -330,11 +366,12 @@ optIntSub flow intVars expr = case unwrapWrap32 expr of
     PyUnary PyNeg a -> PyUnary PyNeg (optIntSub flow intVars a)
     other -> optExpr flow intVars other
 
-dropFlowBlocks :: FlowState -> Set String -> Array PyStmt -> FlowState
-dropFlowBlocks flow extraMut stmts =
+dropFlowBlocks :: FlowState -> Set String -> Set String -> Array PyStmt -> FlowState
+dropFlowBlocks flow extraMut extraUnw stmts =
   let
     mut = Set.union extraMut (collectAssignedStmts Set.empty stmts)
-    unw = collectUnwrappedAssignedStmts Set.empty stmts
+    seedUnw = Set.union extraUnw (unboundedVars flow.ranges)
+    unw = Set.intersection mut (collectUnwrappedAssignedStmts seedUnw stmts)
     ranges' = foldl (\m k -> Map.insert k unboundedIv m) (foldl (flip Map.delete) flow.ranges mut)
       unw
   in

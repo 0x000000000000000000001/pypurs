@@ -11,7 +11,7 @@ module Pypurs.PyPass.Int32Range.Guard
   , blockAlwaysExits
   , collectAssignedStmts
   , collectUnwrappedAssignedStmts
-  , isGuaranteedI32Rhs
+  , mayExceedI32Expr
   ) where
 
 import Prelude
@@ -231,40 +231,44 @@ collectAssignedStmt acc = case _ of
     PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
     _ -> a
 
-isGuaranteedI32Rhs :: PyExpr -> Boolean
-isGuaranteedI32Rhs = not <<< mayExceedI32Expr Set.empty
-
 mayExceedI32Expr :: Set String -> PyExpr -> Boolean
 mayExceedI32Expr unw expr = case unwrapWrap32 expr of
   Just _ -> false
   Nothing -> case expr of
     PyVar (Qualified Nothing id_) -> Set.member (identToString id_) unw
+    PyRaw "-2147483648" -> false
+    PyRaw _ -> true
+    PyCall (PyRaw "int") _ -> true
     PyBinary PyMod _ (PyInt m) | m > 0 -> false
     PyBinary PyBitAnd _ (PyInt m) | m >= 0 -> false
     PyBinary PyBitAnd (PyInt m) _ | m >= 0 -> false
     PyBinary PyShr (PyBinary PyBitAnd _ (PyRaw "0xFFFFFFFF")) (PyInt s)
       | s >= 1 && s <= 31 -> false
     PyBinary PyShr a (PyInt s) | s >= 0 && s <= 31 -> mayExceedI32Expr unw a
+    PyBinary PyShr a (PyBinary PyBitAnd _ (PyInt m)) | m >= 0 && m <= 31 ->
+      mayExceedI32Expr unw a
+    PyBinary PyFloorDiv a (PyInt d) | d > 0 -> mayExceedI32Expr unw a
+    PyBinary op a b | op == PyBitAnd || op == PyBitOr || op == PyBitXor ->
+      mayExceedI32Expr unw a || mayExceedI32Expr unw b
     PyBinary op _ _ ->
       op == PyAdd || op == PySub || op == PyMul || op == PyShl || op == PyFloorDiv
         || op == PyShr
-        || op == PyBitAnd
-        || op == PyBitOr
-        || op == PyBitXor
-    PyUnary op _ -> op == PyNeg || op == PyBitNot
+    PyUnary PyBitNot a -> mayExceedI32Expr unw a
+    PyUnary PyNeg _ -> true
     PyTernary _ t f -> mayExceedI32Expr unw t || mayExceedI32Expr unw f
     _ -> false
 
 -- | Collect local variables assigned a non-wrap32 expression that may exceed
 -- | signed 32-bit bounds (e.g. hoisted `LoopOpt.tryAdditiveCountLoop` accumulators)
--- | or copied from such a variable.
+-- | or copied from such a variable, iterating to a fixed point.
 collectUnwrappedAssignedStmts :: Set String -> Array PyStmt -> Set String
-collectUnwrappedAssignedStmts acc0 stmts =
-  let
-    u1 = foldl (collectUnwrappedStmt acc0) acc0 stmts
-    u2 = foldl (collectUnwrappedStmt u1) u1 stmts
-  in
-    foldl (collectUnwrappedStmt u2) u2 stmts
+collectUnwrappedAssignedStmts acc0 stmts = go acc0
+  where
+  go cur =
+    let
+      next = foldl (collectUnwrappedStmt cur) cur stmts
+    in
+      if Set.size next == Set.size cur then cur else go next
 
 collectUnwrappedStmt :: Set String -> Set String -> PyStmt -> Set String
 collectUnwrappedStmt unw acc = case _ of
@@ -275,7 +279,13 @@ collectUnwrappedStmt unw acc = case _ of
   PyIf _ t f ->
     foldl (collectUnwrappedStmt unw) (foldl (collectUnwrappedStmt unw) acc t) f
   PyWhile _ b -> foldl (collectUnwrappedStmt unw) acc b
-  PyForRange _ _ _ b -> foldl (collectUnwrappedStmt unw) acc b
+  PyForRange v lo hi b ->
+    let
+      acc1 =
+        if mayExceedI32Expr unw lo || mayExceedI32Expr unw hi then Set.insert (identToString v) acc
+        else acc
+    in
+      foldl (collectUnwrappedStmt unw) acc1 b
   PyForIn _ _ b -> foldl (collectUnwrappedStmt unw) acc b
   _ -> acc
   where

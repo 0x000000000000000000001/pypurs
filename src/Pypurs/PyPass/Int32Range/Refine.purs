@@ -18,10 +18,12 @@ import Pypurs.PyPass.Int32Range.Facts (CondMap, CopyMap, lookupCopySource)
 import Pypurs.PyPass.Int32Range.Interval
   ( Interval
   , RangeEnv
+  , addHi
   , evalIntIv
   , insertSafe
   , intersect
   , lookupInt
+  , subLo
   )
 import PureScript.Backend.Optimizer.CoreFn (Qualified(..))
 
@@ -93,13 +95,13 @@ refineLtLike delta env copies intVars lhs rhs =
     env1 = case lhs of
       PyVar (Qualified Nothing v) | Set.member (identToString v) intVars ->
         refineVar env copies (identToString v)
-          (\cur -> intersect cur { lo: cur.lo, hi: ivR.hi + delta })
+          (\cur -> intersect cur { lo: cur.lo, hi: addHi ivR.hi delta })
       _ -> env
   in
     case rhs of
       PyVar (Qualified Nothing v) | Set.member (identToString v) intVars ->
         refineVar env1 copies (identToString v)
-          (\cur -> intersect cur { lo: ivL.lo - delta, hi: cur.hi })
+          (\cur -> intersect cur { lo: subLo ivL.lo delta, hi: cur.hi })
       _ -> env1
 
 refineNeqConst :: RangeEnv -> CopyMap -> String -> Number -> RangeEnv
