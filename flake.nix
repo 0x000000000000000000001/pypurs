@@ -26,7 +26,7 @@
     };
 
     mu = {
-      url = "github:0x000000000000000000001/mu/478463ad9b3d5702130b385620ed957a28073a28";
+      url = "github:0x000000000000000000001/mu/585d8c35dc2d4545d0f812ba9d3a1d07ca1af2d3";
       flake = false;
     };
   };

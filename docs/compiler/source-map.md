@@ -1,12 +1,12 @@
 # Source map
 
-Generated from module headers by `npm run docs:source-map` (121 modules across 10 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
+Generated from module headers by `npm run docs:source-map` (124 modules across 10 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
 
 ## Layers
 
 | Layer | Namespace | Modules | Responsibility |
 | --- | --- | ---: | --- |
-| [CLI & Orchestration](#cli-orchestration) | `Main`, `Main.*` | 8 | CLI entry points, option parsing, workspace preparation, project scaffolding, build orchestration, watch mode, and output emission. |
+| [CLI & Orchestration](#cli-orchestration) | `Main`, `Main.*` | 10 | CLI entry points, option parsing, workspace preparation, project scaffolding, build orchestration, watch mode, and output emission. |
 | [Core Leaf Modules](#core-leaf-modules) | `Pypurs.Budget`, `Pypurs.Hash`, `Pypurs.RuntimeNames` | 3 | Shared numeric safety valves, SHA-256 content fingerprints, and canonical Python runtime helper identifiers available to every layer. |
 | [Python AST](#python-ast) | `Pypurs.PyAst`, `Pypurs.PyAst.*` | 2 | Typed Python 3.12+ AST definitions, keyword escaping, and mangled identifier names. |
 | [Frontend](#frontend) | `Pypurs.Frontend.*` | 12 | Embedded `mu` compiler coordination, typed-module bridging, host capabilities, and Spago workspace source resolution. |
@@ -15,7 +15,7 @@ Generated from module headers by `npm run docs:source-map` (121 modules across 1
 | [Code Generation](#code-generation) | `Pypurs.CodeGen.*` | 22 | TAST-to-Python lowering, TCO loop synthesis, binding groups, primitive/Int32/string/array/ST intrinsics, and direct Effect/ST loops. |
 | [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 20 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
 | [Printer & Runtime](#printer-runtime) | `Pypurs.Printer`, `Pypurs.Printer.*` | 3 | Typed Python 3.12+ module, bundle, literal, entrypoint, and shared zero-dependency stdlib runtime rendering. |
-| [Build, Cache & Parallel Execution](#build-cache-parallel-execution) | `Pypurs.Build.*` | 19 | Content-addressed modular binary cache v3, stub cache, early cutoff validation, targeted `.pyc` invalidation, build profiling, parallel workers, and watch polling. |
+| [Build, Cache & Parallel Execution](#build-cache-parallel-execution) | `Pypurs.Build.*` | 20 | Content-addressed modular binary cache v3, stub cache, early cutoff validation, targeted `.pyc` invalidation, build profiling, parallel workers, and watch polling. |
 
 ## CLI & Orchestration
 
@@ -24,6 +24,8 @@ CLI entry points, option parsing, workspace preparation, project scaffolding, bu
 | Module | Responsibility |
 | --- | --- |
 | [`Main`](../../src/Main.purs) | Main CLI driver for pypurs: embedded mu frontend (or --from-corefn), PBO optimization, modular cache v2, and typed Python 3.12+ code generation. |
+| [`Main.Daemon`](../../src/Main/Daemon.purs) | Persistent Unix-socket build daemon orchestration (`pypurs daemon` and `pypurs --daemon`). |
+| [`Main.Daemon.Snapshot`](../../src/Main/Daemon/Snapshot.purs) | Workspace snapshot, build key, LRU eviction, and stat matching helpers for the persistent pypurs build daemon. |
 | [`Main.Generate`](../../src/Main/Generate.purs) | Parallel & incremental build driver backed by PBO's parallel builder, a DAG-aware parallel codegen/emission pool, and observation-driven disk cache v2 with eager early-cutoff publishing. |
 | [`Main.Generate.Emit`](../../src/Main/Generate/Emit.purs) | Shared output emission, restoration, and PBO builder configuration helpers. |
 | [`Main.Generate.Worker`](../../src/Main/Generate/Worker.purs) | Per-module DAG-aware TAST optimization, codegen, PyPass, early-cutoff publishing, and emission worker. |
@@ -197,6 +199,7 @@ Content-addressed modular binary cache v3, stub cache, early cutoff validation, 
 | [`Pypurs.Build.CacheWire.Syntax`](../../src/Pypurs/Build/CacheWire/Syntax.purs) | Binary wire codec for `NeutralExpr` trees used by the native module cache. |
 | [`Pypurs.Build.CacheWire.SyntaxOps`](../../src/Pypurs/Build/CacheWire/SyntaxOps.purs) | Binary wire codecs for PBO accessors, primitive operators, literals, effects, and binders. |
 | [`Pypurs.Build.CoreFnInputs`](../../src/Pypurs/Build/CoreFnInputs.purs) | Load pre-generated TAST `corefn.json` files for `--from-corefn` mode. |
+| [`Pypurs.Build.Daemon`](../../src/Pypurs/Build/Daemon.purs) | Low-level Unix-socket persistent daemon FFI bindings for pypurs. |
 | [`Pypurs.Build.FfiDiagnostics`](../../src/Pypurs/Build/FfiDiagnostics.purs) | Compile-time diagnostics for missing Python FFI files and idiomatic exports. |
 | [`Pypurs.Build.FileEmission`](../../src/Pypurs/Build/FileEmission.purs) | Preserve generated JS files whose UTF-8 bytes are already up to date. |
 | [`Pypurs.Build.Metrics`](../../src/Pypurs/Build/Metrics.purs) | Measure named build phases and return the measured result. |

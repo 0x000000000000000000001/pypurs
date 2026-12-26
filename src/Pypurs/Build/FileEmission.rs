@@ -43,7 +43,14 @@ pub fn Pypurs_Build_FileEmission_mkdirAndWriteIfChanged(
             }
             Err(e) => panic!("{e}"),
         }
-        std::fs::write(path_s.as_ref(), next).expect("writeFile failed");
+        if let Err(e) = std::fs::write(path_s.as_ref(), next) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                std::fs::create_dir_all(dir_s.as_ref()).expect("mkdirAll failed");
+                std::fs::write(path_s.as_ref(), next).expect("writeFile failed");
+            } else {
+                panic!("writeFile failed: {e}");
+            }
+        }
         invalidate_pycache(path_s.as_ref());
         Value::Unit
     })))

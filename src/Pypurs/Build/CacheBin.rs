@@ -24,7 +24,7 @@ fn created_dirs() -> &'static RwLock<FxHashSet<String>> {
 
 fn ensure_cache_dir(dir: &Path) -> std::io::Result<()> {
     let key = dir.to_string_lossy();
-    if created_dirs().read().unwrap().contains(key.as_ref()) {
+    if created_dirs().read().unwrap().contains(key.as_ref()) && dir.is_dir() {
         return Ok(());
     }
     fs::create_dir_all(dir)?;
@@ -923,10 +923,146 @@ struct CacheIndexMut {
 }
 
 pub struct CacheIndex {
-    loaded_metas: FxHashMap<String, MetaIndexEntry>,
-    loaded_stats: FxHashMap<String, DiskStatEntry>,
+    loaded_metas: Arc<FxHashMap<String, MetaIndexEntry>>,
+    loaded_stats: Arc<FxHashMap<String, DiskStatEntry>>,
     saved_unix_nano: i64,
     mut_state: Mutex<CacheIndexMut>,
+}
+
+type FileSig = (i64, i64, i32, u32);
+
+struct CachedMetaIndex {
+    sig: FileSig,
+    metas: Arc<FxHashMap<String, MetaIndexEntry>>,
+    tick: u64,
+}
+
+struct CachedDiskStats {
+    sig: FileSig,
+    saved_unix_nano: i64,
+    stats: Arc<FxHashMap<String, DiskStatEntry>>,
+    tick: u64,
+}
+
+static META_INDEX_CACHE: std::sync::OnceLock<Mutex<FxHashMap<String, CachedMetaIndex>>> =
+    std::sync::OnceLock::new();
+static DISK_STAT_CACHE: std::sync::OnceLock<Mutex<FxHashMap<String, CachedDiskStats>>> =
+    std::sync::OnceLock::new();
+static INDEX_CACHE_TICK: AtomicU64 = AtomicU64::new(0);
+const MAX_CACHED_INDEX_DIRS: usize = 4;
+
+fn meta_index_cache() -> &'static Mutex<FxHashMap<String, CachedMetaIndex>> {
+    META_INDEX_CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
+}
+
+fn disk_stat_cache() -> &'static Mutex<FxHashMap<String, CachedDiskStats>> {
+    DISK_STAT_CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
+}
+
+fn abs_index_key(path: &Path) -> String {
+    if path.is_absolute() {
+        path.to_string_lossy().into_owned()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn evict_oldest_meta(map: &mut FxHashMap<String, CachedMetaIndex>) {
+    while map.len() >= MAX_CACHED_INDEX_DIRS {
+        if let Some(old_k) = map
+            .iter()
+            .min_by_key(|(_, v)| v.tick)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&old_k);
+        } else {
+            break;
+        }
+    }
+}
+
+fn evict_oldest_stat(map: &mut FxHashMap<String, CachedDiskStats>) {
+    while map.len() >= MAX_CACHED_INDEX_DIRS {
+        if let Some(old_k) = map
+            .iter()
+            .min_by_key(|(_, v)| v.tick)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&old_k);
+        } else {
+            break;
+        }
+    }
+}
+
+fn load_meta_index_cached(path: &Path) -> Arc<FxHashMap<String, MetaIndexEntry>> {
+    let key = abs_index_key(path);
+    let Some(sig) = stat_regular(path) else {
+        meta_index_cache().lock().unwrap().remove(&key);
+        return Arc::new(FxHashMap::default());
+    };
+    let tick = INDEX_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let mut cache = meta_index_cache().lock().unwrap();
+        if let Some(entry) = cache.get_mut(&key) {
+            if entry.sig == sig {
+                entry.tick = tick;
+                return Arc::clone(&entry.metas);
+            }
+        }
+    }
+    let metas = Arc::new(load_meta_index_file(path));
+    let mut cache = meta_index_cache().lock().unwrap();
+    if !cache.contains_key(&key) {
+        evict_oldest_meta(&mut cache);
+    }
+    cache.insert(
+        key,
+        CachedMetaIndex {
+            sig,
+            metas: Arc::clone(&metas),
+            tick,
+        },
+    );
+    metas
+}
+
+fn load_disk_stat_cached(path: &Path) -> (i64, Arc<FxHashMap<String, DiskStatEntry>>) {
+    let key = abs_index_key(path);
+    let Some(sig) = stat_regular(path) else {
+        disk_stat_cache().lock().unwrap().remove(&key);
+        return (0, Arc::new(FxHashMap::default()));
+    };
+    let tick = INDEX_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let mut cache = disk_stat_cache().lock().unwrap();
+        if let Some(entry) = cache.get_mut(&key) {
+            if entry.sig == sig {
+                entry.tick = tick;
+                return (entry.saved_unix_nano, Arc::clone(&entry.stats));
+            }
+        }
+    }
+    let (saved_unix_nano, stats_map) = load_disk_stat_file(path);
+    let stats = Arc::new(stats_map);
+    let mut cache = disk_stat_cache().lock().unwrap();
+    if !cache.contains_key(&key) {
+        evict_oldest_stat(&mut cache);
+    }
+    cache.insert(
+        key,
+        CachedDiskStats {
+            sig,
+            saved_unix_nano,
+            stats: Arc::clone(&stats),
+            tick,
+        },
+    );
+    (saved_unix_nano, stats)
 }
 
 fn load_meta_index_file(path: &Path) -> FxHashMap<String, MetaIndexEntry> {
@@ -1029,8 +1165,8 @@ fn load_disk_stat_file(path: &Path) -> (i64, FxHashMap<String, DiskStatEntry>) {
 
 pub fn openCacheIndex(cache_dir: &str, _output_dir: &str) -> CacheIndex {
     let dir = Path::new(cache_dir);
-    let loaded_metas = load_meta_index_file(&dir.join(META_INDEX_FILE));
-    let (saved_unix_nano, loaded_stats) = load_disk_stat_file(&dir.join(DISK_STAT_FILE));
+    let loaded_metas = load_meta_index_cached(&dir.join(META_INDEX_FILE));
+    let (saved_unix_nano, loaded_stats) = load_disk_stat_cached(&dir.join(DISK_STAT_FILE));
     CacheIndex {
         loaded_metas,
         loaded_stats,
@@ -1236,20 +1372,43 @@ pub fn flushCacheIndex(
         }
         let mut buf = Vec::with_capacity(est);
         push_uvarint(&mut buf, merged.len() as u64);
-        for (key, e) in merged {
+        for (key, e) in &merged {
             buf.extend_from_slice(key.as_bytes());
             push_uvarint(&mut buf, e.mod_name.len() as u64);
             buf.extend_from_slice(e.mod_name.as_bytes());
             push_uvarint(&mut buf, e.data.len() as u64);
             buf.extend_from_slice(&e.data);
         }
-        let _ = writeBinFileAtomic(
-            &dir.join(META_INDEX_FILE).to_string_lossy(),
+        let meta_path = dir.join(META_INDEX_FILE);
+        if writeBinFileAtomic(
+            &meta_path.to_string_lossy(),
             &BinBytes {
                 ok: true,
                 data: Arc::new(buf),
             },
-        );
+        ) {
+            if let Some(sig) = stat_regular(&meta_path) {
+                let mut next_map =
+                    FxHashMap::with_capacity_and_hasher(merged.len(), Default::default());
+                for (key, e) in merged {
+                    next_map.insert(key.to_owned(), e.clone());
+                }
+                let tick = INDEX_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+                let k = abs_index_key(&meta_path);
+                let mut cache = meta_index_cache().lock().unwrap();
+                if !cache.contains_key(&k) {
+                    evict_oldest_meta(&mut cache);
+                }
+                cache.insert(
+                    k,
+                    CachedMetaIndex {
+                        sig,
+                        metas: Arc::new(next_map),
+                        tick,
+                    },
+                );
+            }
+        }
     }
 
     if stat_dirty {
@@ -1272,7 +1431,7 @@ pub fn flushCacheIndex(
         let mut buf = Vec::with_capacity(est);
         buf.extend_from_slice(&(saved_nano as u64).to_le_bytes());
         push_uvarint(&mut buf, merged.len() as u64);
-        for (rel, e) in merged {
+        for (rel, e) in &merged {
             push_uvarint(&mut buf, rel.len() as u64);
             buf.extend_from_slice(rel.as_bytes());
             buf.extend_from_slice(&(e.size as u64).to_le_bytes());
@@ -1281,13 +1440,37 @@ pub fn flushCacheIndex(
             buf.extend_from_slice(&e.mode.to_le_bytes());
             buf.extend_from_slice(&e.sha256);
         }
-        let _ = writeBinFileAtomic(
-            &dir.join(DISK_STAT_FILE).to_string_lossy(),
+        let stat_path = dir.join(DISK_STAT_FILE);
+        if writeBinFileAtomic(
+            &stat_path.to_string_lossy(),
             &BinBytes {
                 ok: true,
                 data: Arc::new(buf),
             },
-        );
+        ) {
+            if let Some(sig) = stat_regular(&stat_path) {
+                let mut next_map =
+                    FxHashMap::with_capacity_and_hasher(merged.len(), Default::default());
+                for (rel, e) in merged {
+                    next_map.insert(rel.to_owned(), e.clone());
+                }
+                let tick = INDEX_CACHE_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+                let k = abs_index_key(&stat_path);
+                let mut cache = disk_stat_cache().lock().unwrap();
+                if !cache.contains_key(&k) {
+                    evict_oldest_stat(&mut cache);
+                }
+                cache.insert(
+                    k,
+                    CachedDiskStats {
+                        sig,
+                        saved_unix_nano: saved_nano,
+                        stats: Arc::new(next_map),
+                        tick,
+                    },
+                );
+            }
+        }
     }
 }
 

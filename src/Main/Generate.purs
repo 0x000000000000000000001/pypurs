@@ -9,7 +9,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldM, for_)
+import Data.Foldable (foldM, foldl, for_)
 import Data.List (List(..))
 import Data.Map (Map)
 import Data.Map as Map
@@ -142,7 +142,8 @@ runCachedAttempt cfg session ffiInfos emitModular emitBundle = do
   let jobs = max 1 cfg.jobs
   let optProfile = if cfg.options.devMode then Dev else Release
   preloaded <- liftEffect $
-    Profile.measureEffect cfg.profile "cache.load" "" (ModuleCache.preloadBuild jobs session)
+    Profile.measureEffect cfg.profile "cache.load" ""
+      (ModuleCache.preloadBuildWithWarm jobs cfg.warmMetas session)
   let
     needed =
       Set.fromFoldable (Array.concat (Array.fromFoldable (Map.values preloaded.schedulingHints)))
@@ -281,13 +282,22 @@ finalizeCachedBuild cfg session preloaded emitModular emitBundle jobs pendingRef
   emitSharedOutputs cfg.profile cfg.options cfg.targetMains emitModular emitBundle outcomes
   let freshInputs = Array.mapMaybe _.freshSave outcomes
   let misses = Array.length freshInputs
-  stores <- Profile.measureEffect cfg.profile "cache.store" "" do
-    n <-
-      if Array.null freshInputs then pure 0
+  stored <- Profile.measureEffect cfg.profile "cache.store" "" do
+    saved <-
+      if Array.null freshInputs then pure []
       else ModuleCache.storeFreshModules jobs session preloaded freshInputs
     ModuleCache.flushCacheIndex session preloaded
-    pure n
-  session.recordSummary { hits: Array.length outcomes - misses, misses, stores }
+    pure saved
+  let
+    nextWarmMetas = foldl
+      (\acc (Tuple k m) -> Map.insert k m acc)
+      ( Map.fromFoldable $
+          map (\e -> Tuple e.selfKey e.meta) (Array.fromFoldable (Map.values preloaded.loaded))
+      )
+      stored
+  cfg.onWarmMetas nextWarmMetas
+  session.recordSummary
+    { hits: Array.length outcomes - misses, misses, stores: Array.length stored }
 
 finalizeItem
   :: GenerateConfig

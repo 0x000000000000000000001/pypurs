@@ -1,6 +1,7 @@
 -- | Discover, compile, and lazily restore typed source modules for pypurs.
 module Pypurs.Frontend.Compile
-  ( FrontendConfig
+  ( DaemonWarmState
+  , FrontendConfig
   , FrontendResult
   , LazyFrontendResult
   , runMuFrontend
@@ -35,6 +36,11 @@ import Pypurs.Frontend.SpagoSources (SpagoProject, discoverSpagoProject)
 import PureScript.Backend.Optimizer.CoreFn (Ann, Module)
 import PureScript.Backend.Optimizer.CoreFn.Sort (sortModules)
 
+type DaemonWarmState =
+  { muCache :: Maybe Mu.WarmMuCache
+  , project :: Maybe SpagoProject
+  }
+
 type FrontendConfig =
   { workspaceDir :: String
   , spagoMode :: Boolean
@@ -44,6 +50,7 @@ type FrontendConfig =
   , outputDir :: String
   , emitTcorefn :: Boolean
   , forceBuild :: Boolean
+  , noCache :: Boolean
   , jsonErrors :: Boolean
   , censorCodes :: Array String
   , strictWarnings :: Boolean
@@ -51,11 +58,15 @@ type FrontendConfig =
   , pruneToMain :: Boolean
   , quiet :: Boolean
   , verbose :: Boolean
+  , warmCache :: Maybe Mu.WarmMuCache
+  , cachedProject :: Maybe SpagoProject
   }
 
 type FrontendResult =
   { modules :: List (Module Ann)
   , moduleEntries :: Array Mu.ModuleManifestEntry
+  , warmCache :: Maybe Mu.WarmMuCache
+  , spagoProject :: SpagoProject
   }
 
 type LazyFrontendResult =
@@ -64,6 +75,8 @@ type LazyFrontendResult =
   , compiledMap :: Map String (Module Ann)
   , materializeKeys :: Array String -> Aff (Map String (Module Ann))
   , materializeOne :: String -> Effect (Either String (Module Ann))
+  , warmCache :: Maybe Mu.WarmMuCache
+  , spagoProject :: SpagoProject
   }
 
 type ScopePaths =
@@ -84,6 +97,8 @@ runMuFrontend config = do
   pure
     { modules: sortModules (List.fromFoldable orderedMods)
     , moduleEntries: lazy.moduleEntries
+    , warmCache: lazy.warmCache
+    , spagoProject: lazy.spagoProject
     }
 
 runMuFrontendLazy :: FrontendConfig -> Aff LazyFrontendResult
@@ -101,7 +116,7 @@ runMuFrontendLazy config = do
     compiledMap = mergeConvertedModules Map.empty targetCompiled
     reachablePaths = map _.path targetEntries
   when
-    ( config.spagoMode && Array.null config.sources && paths.scopeKey /= ""
+    ( not config.noCache && config.spagoMode && Array.null config.sources && paths.scopeKey /= ""
         && (not runCtx.usedFast || Array.length reachablePaths /= Array.length runCtx.proj.files)
     )
     ( liftEffect $ void $
@@ -126,12 +141,20 @@ runMuFrontendLazy config = do
       )
   let entryPaths = Map.fromFoldable (map (\e -> Tuple e.name e.path) targetEntries)
   mat <- liftEffect $ makeMaterializer muOpts entryPaths compiledMap
+  let
+    cachedProj =
+      if paths.scopeKey /= "" && not (Array.null reachablePaths) then
+        runCtx.proj { files = reachablePaths }
+      else
+        runCtx.proj
   pure
     { orderedKeys: targetOrderedKeys
     , moduleEntries: targetEntries
     , compiledMap
     , materializeKeys: mat.materializeKeys
     , materializeOne: mat.materializeOne
+    , warmCache: res.warmCache
+    , spagoProject: cachedProj
     }
 
 buildScopePaths :: FrontendConfig -> ScopePaths
@@ -164,8 +187,10 @@ compileOptions config paths =
       , skipSourceUsage = not config.emitTcorefn
       , quiet = true
       , expandGlobs = false
-      , forceAll = config.forceBuild
+      , forceAll = config.forceBuild || config.noCache
+      , skipCacheWrite = config.noCache
       , pruneFilter = prePruneFilter
+      , warmCache = config.warmCache
       }
 
 compileWithFastScope
@@ -177,30 +202,39 @@ compileWithFastScope
        , muRes :: Either (Array Mu.Diagnostic) Mu.CompileResult
        , usedFast :: Boolean
        }
-compileWithFastScope config paths muOpts = do
-  fastHit <-
-    if
-      config.spagoMode && Array.null config.sources && not config.forceBuild && paths.scopeKey /= "" then
-      liftEffect $ Host.tryFastSpagoScope paths.fastScopePath paths.scopePath paths.scopeKey
-        "spago.yaml"
-        "spago.lock"
-        config.spagoTest
-        paths.pkgNameStr
-    else pure { ok: false, files: [], packageDirs: [], censorWarnings: [] }
-  if fastHit.ok then do
-    resFast <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts fastHit.files)
-    case resFast of
-      Right res -> pure
-        { proj:
-            { files: fastHit.files
-            , packageDirs: fastHit.packageDirs
-            , censorWarnings: fastHit.censorWarnings
-            }
-        , muRes: Right res
-        , usedFast: true
-        }
-      Left _ -> compileFull
-  else compileFull
+compileWithFastScope config paths muOpts = case config.cachedProject of
+  Just proj | not config.forceBuild && not config.noCache && not (Array.null proj.files) -> do
+    muRes <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
+    case muRes of
+      Right res -> pure { proj, muRes: Right res, usedFast: true }
+      Left errs
+        | Array.any (\d -> d.code == "ModuleNotFound") errs -> compileFull
+        | otherwise -> pure { proj, muRes: Left errs, usedFast: true }
+  _ -> do
+    fastHit <-
+      if
+        config.spagoMode && Array.null config.sources && not config.forceBuild && not config.noCache
+          && paths.scopeKey /= "" then
+        liftEffect $ Host.tryFastSpagoScope paths.fastScopePath paths.scopePath paths.scopeKey
+          "spago.yaml"
+          "spago.lock"
+          config.spagoTest
+          paths.pkgNameStr
+      else pure { ok: false, files: [], packageDirs: [], censorWarnings: [] }
+    if fastHit.ok then do
+      resFast <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts fastHit.files)
+      case resFast of
+        Right res -> pure
+          { proj:
+              { files: fastHit.files
+              , packageDirs: fastHit.packageDirs
+              , censorWarnings: fastHit.censorWarnings
+              }
+          , muRes: Right res
+          , usedFast: true
+          }
+        Left _ -> compileFull
+    else compileFull
   where
   compileFull = do
     proj <- discoverSources config

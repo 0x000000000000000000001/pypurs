@@ -4,6 +4,7 @@ module Pypurs.Build.ModuleCache
   ( module Pypurs.Build.ModuleCache.Types
   , prepareCacheSession
   , preloadBuild
+  , preloadBuildWithWarm
   , publishOwner
   , validateCandidate
   , loadCachedImpls
@@ -17,7 +18,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldM, foldl, for_)
+import Data.Foldable (foldM, foldl)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, maybe)
@@ -106,23 +107,26 @@ prepareCacheSession ctx inputs = case planSelfKeys ctx inputs of
       }
 
 preloadBuild :: Int -> CacheSession -> Effect PreloadedBuild
-preloadBuild jobs session = do
+preloadBuild jobs = preloadBuildWithWarm jobs Map.empty
+
+preloadBuildWithWarm :: Int -> Map String CachedMeta -> CacheSession -> Effect PreloadedBuild
+preloadBuildWithWarm jobs warmMeta session = do
   index <- Bin.openCacheIndex session.directory session.outputDir
   live <- Bin.newLiveState
   implMemo <- Bin.newImplMemo
   ownerExports <- Bin.newOwnerStore
-  rawLoaded <- Parallel.parMapEffect jobs (loadOne index session) session.orderedNames
-  let loadedArr = Array.catMaybes rawLoaded
-  let loadedMap = Map.fromFoldable (map (\e -> Tuple e.name e) loadedArr)
+  rawLoaded <- Parallel.parMapEffect jobs (loadOne warmMeta index session) session.orderedNames
+  let loadedMap = Map.fromFoldable (map (\e -> Tuple e.name e) (Array.catMaybes rawLoaded))
   let initial = classifyLoaded loadedMap session.orderedNames
-  for_ (Array.fromFoldable initial.provenHits) \name ->
-    for_ (Map.lookup name loadedMap) \entry -> do
-      publishFromMeta session implMemo loadedMap live ownerExports entry.meta
-      Bin.recordHit live name
+  let provenArr = Array.fromFoldable (Map.values initial.provenHitsMap)
   let
-    restoredHeaders = Map.fromFoldable $
-      map (\e -> Tuple e.name (emptyHeaderModule (ModuleName e.name) e.meta.directives))
-        (Array.fromFoldable (Map.values initial.provenHitsMap))
+    pub e = publishFromMeta session implMemo loadedMap live ownerExports e.meta *> Bin.recordHit
+      live
+      e.name
+  void $ Parallel.parMapEffect jobs pub provenArr
+  let
+    mkHdr e = Tuple e.name (emptyHeaderModule (ModuleName e.name) e.meta.directives)
+    restoredHeaders = Map.fromFoldable (map mkHdr provenArr)
   pure
     { index
     , live
@@ -135,13 +139,18 @@ preloadBuild jobs session = do
     , provenHits: initial.provenHits
     }
 
-loadOne :: Bin.CacheIndex -> CacheSession -> String -> Effect (Maybe LoadedEntry)
-loadOne index session name = case Map.lookup name session.selfKeys of
+loadOne
+  :: Map String CachedMeta -> Bin.CacheIndex -> CacheSession -> String -> Effect (Maybe LoadedEntry)
+loadOne warmMeta index session name = case Map.lookup name session.selfKeys of
   Nothing -> pure Nothing
   Just selfKey -> do
-    bytes <- Bin.loadCacheMetaIndexed index session.directory selfKey name
-    if not (Bin.binBytesOk bytes) then pure Nothing
-    else decodeMeta bytes >>= case _ of
+    mbMeta <- case Map.lookup selfKey warmMeta of
+      Just cached -> pure (Just cached)
+      Nothing -> do
+        bytes <- Bin.loadCacheMetaIndexed index session.directory selfKey name
+        if not (Bin.binBytesOk bytes) then pure Nothing
+        else decodeMeta bytes
+    case mbMeta of
       Nothing -> pure Nothing
       Just meta ->
         if meta.moduleName /= name then pure Nothing
@@ -337,15 +346,20 @@ flushCacheIndex session preloaded =
     Bin.flushCacheIndex preloaded.index session.directory activeKeys activeRelPaths
 
 storeFreshModules
-  :: Int -> CacheSession -> PreloadedBuild -> Array FreshSaveInput -> Effect Int
+  :: Int
+  -> CacheSession
+  -> PreloadedBuild
+  -> Array FreshSaveInput
+  -> Effect (Array (Tuple String CachedMeta))
 storeFreshModules jobs session preloaded inputs = do
   Bin.freezeLiveState preloaded.live
   results <- Parallel.parMapEffect jobs (storeOne session preloaded) inputs
-  pure (Array.length (Array.filter identity results))
+  pure (Array.catMaybes results)
 
-storeOne :: CacheSession -> PreloadedBuild -> FreshSaveInput -> Effect Boolean
+storeOne
+  :: CacheSession -> PreloadedBuild -> FreshSaveInput -> Effect (Maybe (Tuple String CachedMeta))
 storeOne session preloaded inp = case Map.lookup inp.name session.selfKeys of
-  Nothing -> pure false
+  Nothing -> pure Nothing
   Just selfKey -> do
     encImpl <- case inp.encodedImpl of
       Just e -> pure e
@@ -354,7 +368,7 @@ storeOne session preloaded inp = case Map.lookup inp.name session.selfKeys of
       Nothing -> pure (Just [])
       Just reads -> collectReadImpls preloaded.live reads.implementations
     case mbReadImpls of
-      Nothing -> pure false
+      Nothing -> pure Nothing
       Just readImpls -> do
         let
           ctors = ctorsToRecords inp.ctors
@@ -380,6 +394,7 @@ storeOne session preloaded inp = case Map.lookup inp.name session.selfKeys of
             }
         metaBytes <- encodeMeta meta
         pyBytes <- encodePy { modularPy: inp.modularPy, bundleBlock: inp.bundleBlock }
-        Bin.saveCacheFileIndexed preloaded.index session.directory selfKey inp.name metaBytes
+        ok <- Bin.saveCacheFileIndexed preloaded.index session.directory selfKey inp.name metaBytes
           pyBytes
           encImpl.bytes
+        pure (if ok then Just (Tuple selfKey meta) else Nothing)

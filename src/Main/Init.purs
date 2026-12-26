@@ -40,7 +40,11 @@ runInit exitFailure args = case parseInitArgs args of
       mkdirAndWriteIfChanged srcDir pyPath starterMainPy
       mkdirAndWriteIfChanged dir gitignorePath "output/\n.spago/\n__pycache__/\n.venv/\n"
       Console.log ("Created pypurs starter project in " <> dir)
-      Console.log ("Run:\n  cd " <> dir <> "\n  pypurs --main Main\n  python3 output/Main/main.py")
+      Console.log
+        ( "Run:\n  cd " <> dir
+            <> "\n  pypurs --main Main && python3 output/Main/main.py"
+            <> "\n  pypurs --daemon --dev --main Main   (fast inner loop)"
+        )
 
 parseInitArgs
   :: Array String -> Either String { dir :: String, pkgName :: String, force :: Boolean }

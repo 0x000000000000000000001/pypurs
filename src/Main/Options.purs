@@ -38,6 +38,9 @@ type Options =
   , releaseFlag :: Boolean
   , emission :: EmissionMode
   , watch :: Boolean
+  , daemon :: Boolean
+  , noDaemon :: Boolean
+  , daemonSocket :: Maybe String
   , jobs :: Maybe Int
   , profileBuild :: Boolean
   , spagoMode :: Boolean
@@ -66,6 +69,9 @@ defaultOptions =
   , releaseFlag: false
   , emission: EmitModular
   , watch: false
+  , daemon: false
+  , noDaemon: false
+  , daemonSocket: Nothing
   , jobs: Nothing
   , profileBuild: false
   , spagoMode: false
@@ -103,6 +109,8 @@ validateOptions :: Options -> Either String Options
 validateOptions parsed = do
   when (parsed.devMode && parsed.releaseFlag) $
     Left "--dev and --release are mutually exclusive"
+  when (parsed.daemon && parsed.noDaemon) $
+    Left "--daemon and --no-daemon are mutually exclusive"
   when (parsed.verbose && parsed.quiet) $
     Left "--verbose and --quiet are mutually exclusive"
   when (parsed.rewriteLimit <= 0) $
@@ -129,6 +137,10 @@ parseFlag args i flag acc = case flag of
   "--bundle" -> parseLoop args (i + 1) (acc { emission = EmitModularAndBundle })
   "--bundle-only" -> parseLoop args (i + 1) (acc { emission = EmitBundleOnly })
   "--watch" -> parseLoop args (i + 1) (acc { watch = true })
+  "--daemon" -> parseLoop args (i + 1) (acc { daemon = true })
+  "--no-daemon" -> parseLoop args (i + 1) (acc { noDaemon = true })
+  "--socket" -> needVal args flag (i + 1) \v ->
+    parseLoop args (i + 2) (acc { daemonSocket = Just v })
   "--jobs" -> needVal args flag (i + 1) \v -> case Int.fromString v of
     Just n -> parseLoop args (i + 2) (acc { jobs = Just n })
     Nothing -> Left ("Invalid integer for --jobs: " <> v)
@@ -172,10 +184,11 @@ usageText = String.joinWith "\n"
   [ "pypurs " <> pypursVersion <> " - Autonomous PureScript-to-Python 3.12+ compiler"
   , ""
   , "Usage:"
-  , "  pypurs [options]              Compile PureScript to typed Python 3.12+"
-  , "  pypurs init [dir] [--force]   Scaffold a zero-dependency starter project"
-  , "  pypurs --version              Print version and exit"
-  , "  pypurs --help                 Print this help message"
+  , "  pypurs [options]                           Compile PureScript to typed Python 3.12+"
+  , "  pypurs init [dir] [--force]                Scaffold a zero-dependency starter project"
+  , "  pypurs daemon <start|stop|status> [opts]   Manage the persistent build daemon"
+  , "  pypurs --version                           Print version and exit"
+  , "  pypurs --help                              Print this help message"
   , ""
   , "Options:"
   , "  --main <Module>         Entry module (reachability pruning and entrypoint emission)"
@@ -185,6 +198,9 @@ usageText = String.joinWith "\n"
   , "  --dev                   Fast development profile (skips heavy cross-module passes)"
   , "  --release               Optimized release profile (default)"
   , "  --watch                 Watch .purs and .py files and rebuild on changes (foreground)"
+  , "  --daemon                Use the persistent build daemon (auto-starts; opt-in via PYPURS_DAEMON=1)"
+  , "  --no-daemon             Force a local in-process build (overrides PYPURS_DAEMON=1)"
+  , "  --socket <path>         Custom Unix socket path for --daemon / daemon commands"
   , "  --jobs <int>            Number of parallel compiler worker threads (default: P-cores)"
   , "  --profile-build         Emit JSON per-phase build profile timings on stderr"
   , "  --ffi <dir>             Additional directory searched for <Module>.py FFI files"

@@ -30,6 +30,7 @@ import Effect.Class (liftEffect)
 import Effect.Exception (error, message, throwException)
 import Main.Options (Options)
 import Pypurs.Build.CacheBin as Bin
+import Pypurs.Build.CacheWire (CachedMeta)
 import Pypurs.Build.FileEmission (mkdirAndWriteIfChanged)
 import Pypurs.Build.ModuleCache as ModuleCache
 import Pypurs.Build.Parallel as Parallel
@@ -67,6 +68,8 @@ type GenerateConfig =
   , prepareFresh :: Module Ann -> Aff (Module Ann)
   , materializeAll :: List (Module Ann) -> Aff (List (Module Ann))
   , modules :: List (Module Ann)
+  , warmMetas :: Map String CachedMeta
+  , onWarmMetas :: Map String CachedMeta -> Effect Unit
   }
 
 type ModuleOutcome =

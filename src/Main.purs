@@ -6,7 +6,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldl)
+import Data.Foldable (foldl, for_)
 import Data.List (List)
 import Data.List as List
 import Data.Map as Map
@@ -22,6 +22,9 @@ import Effect.Aff (Aff, runAff_, throwError)
 import Effect.Class (liftEffect)
 import Effect.Console as Console
 import Effect.Exception (error, message)
+import Effect.Ref as Ref
+import Main.Daemon as Daemon
+import Main.Daemon.Snapshot (WarmBackendRef)
 import Main.Generate as Generate
 import Main.Init as Init
 import Main.Options (Options)
@@ -30,6 +33,7 @@ import Main.Selection as Selection
 import Main.Watch as Watch
 import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CoreFnInputs (LoadedInputs, loadCoreFnInputs)
+import Pypurs.Build.Daemon as DaemonFfi
 import Pypurs.Build.FfiDiagnostics as FfiDiag
 import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.Parallel as Parallel
@@ -84,33 +88,82 @@ run = do
   else case Array.uncons argsRaw of
     Just { head: "init", tail } ->
       Init.runInit exitFailure tail
+    Just { head: "daemon", tail } ->
+      Daemon.runDaemonCommand exitFailure runBuildForDaemon tail
     _ -> case Options.parseOptions expandedArgs of
       Left err -> do
         Console.error ("[pypurs] error: " <> err)
         exitFailure
       Right options -> do
-        MuDag.enableBatchMode
+        envDaemon <- DaemonFfi.daemonEnvEnabled
         let
-          runOnce =
-            Metrics.measureWith options.quiet "backend total" \_ ->
-              Profile.withProfile options.profileBuild \profile ->
-                compile profile options
-          action =
-            if options.watch then Watch.runWatch options runOnce
-            else runOnce
-        runAff_ onComplete action
+          useDaemon =
+            not options.watch
+              && not options.noDaemon
+              && (options.daemon || (envDaemon && not options.noCache && not options.fromCoreFn))
+        if useDaemon then do
+          dRes <- Daemon.runViaDaemonClient options.daemonSocket argsRaw
+          if not dRes.fallback then DaemonFfi.exitWithCode dRes.exitCode
+          else runLocal false options
+        else runLocal true options
+
+runLocal :: Boolean -> Options -> Effect Unit
+runLocal allowDaemonTip options = do
+  MuDag.enableBatchMode
+  t0 <- Metrics.now
+  let
+    runOnce =
+      Metrics.measureWith options.quiet "backend total" \_ ->
+        Profile.withProfile options.profileBuild \profile ->
+          compile Nothing profile options
+    action =
+      if options.watch then Watch.runWatch options runOnce
+      else runOnce
+  runAff_ (onComplete t0 allowDaemonTip options) action
   where
-  onComplete = case _ of
-    Right _ -> exitSuccess
+  onComplete t0 allowTip opts = case _ of
+    Right _ -> do
+      when (allowTip && not opts.watch) (maybePrintDaemonTip t0 opts)
+      exitSuccess
     Left err -> do
       Console.error ("[pypurs] error: " <> message err)
       exitFailure
 
-compile :: Profile.Profile -> Options -> Aff Unit
-compile profile options = do
+maybePrintDaemonTip :: Number -> Options -> Effect Unit
+maybePrintDaemonTip t0 options =
+  when
+    ( DaemonFfi.isDaemonSupported
+        && not options.quiet
+        && not options.jsonErrors
+        && not options.profileBuild
+        && not options.noDaemon
+    )
+    do
+      t1 <- Metrics.now
+      when (t1 - t0 >= 250.0) do
+        tty <- DaemonFfi.isInteractiveStderr
+        when tty $
+          Console.error
+            "[pypurs] tip: pass --daemon (or set PYPURS_DAEMON=1) for faster incremental rebuilds"
+
+runBuildForDaemon :: Maybe WarmBackendRef -> Options -> Effect Int
+runBuildForDaemon mbWarmRef options = do
+  let
+    runOnce =
+      Metrics.measureWith options.quiet "backend total" \_ ->
+        Profile.withProfile options.profileBuild \profile ->
+          compile mbWarmRef profile options
+  DaemonFfi.runAffSync runOnce >>= case _ of
+    Right _ -> pure 0
+    Left err -> do
+      Console.error ("[pypurs] error: " <> err)
+      pure 1
+
+compile :: Maybe WarmBackendRef -> Profile.Profile -> Options -> Aff Unit
+compile mbWarmRef profile options = do
   defaultJ <- liftEffect Parallel.defaultJobs
   let jobs = max 1 (fromMaybe defaultJ options.jobs)
-  loaded <- loadInputs profile jobs options
+  loaded <- loadInputs mbWarmRef profile jobs options
   let allModulesArr = Array.fromFoldable loaded.modules
   targetMains <- case Selection.selectTargetMains options.mainModule allModulesArr of
     Left err -> throwError (error err)
@@ -137,6 +190,11 @@ compile profile options = do
     , censorCodes: options.censorCodes <> projCensor
     }
     ffiWarnings
+  warmMetas <- liftEffect case mbWarmRef of
+    Nothing -> pure Map.empty
+    Just w -> Ref.read w.metas
+  let
+    onWarmMetas nextMetas = for_ mbWarmRef \w -> Ref.write nextMetas w.metas
   Generate.generate
     { profile
     , options
@@ -152,6 +210,8 @@ compile profile options = do
     , prepareFresh: loaded.prepareFresh
     , materializeAll: loaded.materializeAll
     , modules: selectedModules
+    , warmMetas
+    , onWarmMetas
     }
 
 loadDefaultDirectives :: InlineDirectiveMap
@@ -166,10 +226,10 @@ useMuFrontend options =
     if not hasYaml then pure false
     else not <$> Host.hasCorefnOutput options.outputDir
 
-loadInputs :: Profile.Profile -> Int -> Options -> Aff LoadedInputs
-loadInputs profile jobs options = do
+loadInputs :: Maybe WarmBackendRef -> Profile.Profile -> Int -> Options -> Aff LoadedInputs
+loadInputs mbWarmRef profile jobs options = do
   useMu <- liftEffect (useMuFrontend options)
-  if useMu then loadMuInputs options
+  if useMu then loadMuInputs mbWarmRef options
   else do
     when (not options.fromCoreFn && not options.explicitOutputDir) do
       hasOut <- liftEffect (Host.fileExists options.outputDir)
@@ -183,8 +243,11 @@ loadInputs profile jobs options = do
       "load TAST + sort"
       \_ -> loadCoreFnInputs profile jobs options.outputDir
 
-loadMuInputs :: Options -> Aff LoadedInputs
-loadMuInputs options = do
+loadMuInputs :: Maybe WarmBackendRef -> Options -> Aff LoadedInputs
+loadMuInputs mbWarmRef options = do
+  warmState <- liftEffect case mbWarmRef of
+    Nothing -> pure { muCache: Nothing, project: Nothing }
+    Just w -> Ref.read w.mu
   let
     detailed = options.verbose || options.profileBuild
     lazyEligible = not options.noCache && not options.emitTcorefn
@@ -197,6 +260,7 @@ loadMuInputs options = do
       , outputDir: options.outputDir
       , emitTcorefn: options.emitTcorefn
       , forceBuild: options.forceBuild
+      , noCache: options.noCache
       , jsonErrors: options.jsonErrors
       , censorCodes: options.censorCodes
       , strictWarnings: options.strictWarnings
@@ -204,10 +268,14 @@ loadMuInputs options = do
       , pruneToMain: isJust options.mainModule && not options.emitTcorefn
       , quiet: options.quiet
       , verbose: detailed
+      , warmCache: warmState.muCache
+      , cachedProject: warmState.project
       }
   Metrics.measureDetailed options.quiet detailed "mu frontend" \_ ->
     if not lazyEligible then do
       res <- runMuFrontend frontendCfg
+      liftEffect $ for_ mbWarmRef \w ->
+        Ref.write { muCache: res.warmCache, project: Just res.spagoProject } w.mu
       let digests = Map.fromFoldable (map (\e -> Tuple e.name e.digest) res.moduleEntries)
       pure
         { modules: res.modules
@@ -216,15 +284,21 @@ loadMuInputs options = do
         , prepareFresh: pure
         , materializeAll: pure
         }
-    else loadMuInputsLazy options frontendCfg
+    else loadMuInputsLazy mbWarmRef options frontendCfg
 
-loadMuInputsLazy :: Options -> FrontendConfig -> Aff LoadedInputs
-loadMuInputsLazy options cfg = do
+loadMuInputsLazy :: Maybe WarmBackendRef -> Options -> FrontendConfig -> Aff LoadedInputs
+loadMuInputsLazy mbWarmRef options cfg = do
   lazy <- runMuFrontendLazy cfg
+  liftEffect $ for_ mbWarmRef \w ->
+    Ref.write { muCache: lazy.warmCache, project: Just lazy.spagoProject } w.mu
   let
     stubsPath = options.outputDir <> "/.mu-cache/pypurs-stubs-v1.bin"
     entryByName = Map.fromFoldable (map (\e -> Tuple e.name e) lazy.moduleEntries)
-  diskStubs <- liftEffect $ StubCache.loadStubs stubsPath
+  diskStubs <- liftEffect do
+    warmS <- case mbWarmRef of
+      Nothing -> pure Map.empty
+      Just w -> Ref.read w.stubs
+    if Map.isEmpty warmS then StubCache.loadStubs stubsPath else pure warmS
   let
     needEager = Array.filter
       ( \k -> not (Map.member k lazy.compiledMap) &&
@@ -243,6 +317,7 @@ loadMuInputsLazy options cfg = do
       )
       diskStubs
       (Map.toUnfoldable realMap :: Array _)
+  liftEffect $ for_ mbWarmRef \w -> Ref.write updatedStubs w.stubs
   when (not (Map.isEmpty realMap)) $ liftEffect $ StubCache.saveStubs stubsPath updatedStubs
   let
     built = Array.mapMaybe (buildOne realMap entryByName updatedStubs) lazy.orderedKeys
