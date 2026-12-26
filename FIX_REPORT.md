@@ -23,6 +23,10 @@ All assigned `pypurs` correctness bugs, rebased multitype hardening fixes, sibli
    - Hardened `Data.Array.ST.Partial.peek`/`poke` direct indexing (both `peekImpl`/`pokeImpl` and direct `App` forms, plus argument evaluation-order binding when sub-expressions emit statements) across all 7 types (`Int`, `Number`, `String`, `Boolean`, `Record`, ADT, `newtype`) and aliasing.
    - Added general, multi-type `Pypurs.PyPass.RefScalarize` to scalarize local non-escaping `_rt.Ref(init)` allocations across all types while preserving `_rt.Ref` on escaping, aliased, and closure-captured refs (eliminated 54 of 66 `_rt.Ref` allocations in `purs-deflate`).
    - Enhanced `Pypurs.PyPass.Int32Range` (`Facts.purs`, `Refine.purs`, `Guard.purs`) with ternary conditional refinement, symmetric comparison bounds, copy-equivalence propagation, boolean-flag condition provenance (`if ... _wcond = False ... if not _wcond: break`), and exact unwrapped-arithmetic propagation, eliding redundant 32-bit wraps on provably bounded loop counters (`mLenRef = (ml + 1)`, `stepsRef = (steps + 1)`) while preserving full 32-bit wraparound soundness.
+5. **[P0/P1 Soundness] `Pypurs.PyPass.Int32Range` hardening (adversarial review follow-up):**
+   - Fixed [P0] `Int32Range.optIfStmt` discarding post-then/post-else flow assignments when the opposite branch always exits (`optStmtsFlow` now threads post-branch `FlowState` so `tRes.flow` / `fRes.flow` is preserved when `fExits && not tExits` or `tExits && not fExits`).
+   - Fixed [P0] `wrap32` interval evaluation treating 32-bit wraparound as clamping (`intersect i32Full iv`) in both `Interval.evalIntIv` and `Int32Range.knownExprInterval`; now returns `if fitsI32 iv then iv else i32Full`.
+   - Fixed [P1] unbounded-interval propagation and interval arithmetic soundness: replaced finite `±1e18` sentinel with `±infinity` (`f64SafeMax` clamping + exact floor-div), guarded `PyBitAnd`/`PyBitOr`/`PyBitXor` on `fitsI32`, seeded `dropFlowBlocks` and `updateTupleRanges` with already-non-`fitsI32` variables from `flow.ranges` (including partial overwrites and simultaneous tuple swaps), iterated `collectUnwrappedAssignedStmts` to a fixed point, tracked `0xFFFFFFFF` masks, and propagated unbounded intervals into `PyForRange` and nested `PyDef`.
 
 ---
 
@@ -135,6 +139,27 @@ Ported cleanly onto `127f46d` in commits `e07efc0`, `88ba56c`, `63d40f9`, and `a
     - After: `mLenRef = (ml + 1)` and `stepsRef = (steps + 1)` (zero wrap32, zero overflow guard branch, zero `_rt.Ref` indirection).
   - `purs-deflate` `Test.Main` (215 tests, Python 3.12 median of 3): **2894.6 ms -> 2703.3 ms (-6.6%)** with bit-exact digest `5a02fc5c`.
 
+### 2.9 `Int32Range` Soundness Fixes (Adversarial Review Follow-Up)
+
+1. **[P0] `Int32Range.optIfStmt` post-branch flow loss (exposed by `RefScalarize`):**
+   - **Before (`59e65cf`):** On an inlined `tailRecM`/`STRef` loop initializing `r <- STRef.new 0`, setting `r = 2147483647` in `if cond` while `else` returns `Done 0`, and reading `v <- STRef.read r; pure (Done (v + 1))` in the loop, `optIfStmt` returned pre-then `flowThen` (`r = [0, 0]`) instead of post-then flow, eliding `wrap32` and outputting `[2147483648, 0]` in `--release` instead of `[-2147483648, 0]` (oracle & `--dev`).
+   - **Root Cause:** `optStmts` discarded the final `FlowState` after processing statements, so `optIfStmt` fell back to pre-branch `flowThen` when `else` exited.
+   - **Fix (`src/Pypurs/PyPass/Int32Range.purs`):** Added `optStmtsFlow` returning `{ flow, stmts }` and updated `optIfStmt` to return `tRes.flow` when `fExits && not tExits` and `fRes.flow` when `tExits && not fExits`.
+   - **After:** Generated Python scalarizes `r` cleanly AND preserves `((((v + 1) + 0x80000000) & 0xFFFFFFFF) - 0x80000000)`; both `ifExitElseMutThen`, symmetric `ifExitThenMutElse`, and underflow `ifExitElseUnderflow` match the JS oracle (`[-2147483648, 0]` and `[2147483647, 0]`) across `--dev`/`--release`, modular/bundle, and Python 3.12/3.13.
+
+2. **[P0] `wrap32` interval clamping instead of modulo-2^32 wraparound:**
+   - **Before (`59e65cf`):** Both `Interval.evalIntIv` and `Int32Range.knownExprInterval` computed `intersect i32Full iv` on `wrap32(inner)`. For `noIfWrapOverflow k = let y = 2147483640 + mod k 10 in show y <> "|" <> show (y - 5)` on `[8, 9]`, intersecting `[2147483640, 2147483649]` with `i32Full` yielded `[2147483640, 2147483647]`, omitting the wrapped tail `{-2147483648, -2147483647}` and causing `y - 5` to elide `wrap32` and emit `["-2147483648|-2147483653", "-2147483647|-2147483652"]` in `--release` (oracle & `--dev`: `["-2147483648|2147483643", "-2147483647|2147483644"]`). Symmetric underflow at `bottom` emitted `2147483653`/`2147483657`.
+   - **Fix (`src/Pypurs/PyPass/Int32Range/Interval.purs`, `src/Pypurs/PyPass/Int32Range.purs`):** In `evalIntIv`, `Just inner -> let iv = evalIntIv env inner in if fitsI32 iv then iv else i32Full`; in `knownExprInterval`, `e | isWrap32 e -> Just (evalIntIv flow.ranges e)`.
+   - **After:** All overflow, underflow, nested-expression, and double-wraparound cases preserve `wrap32` on downstream arithmetic and match the JS oracle 100%.
+
+3. **[P1] Unbounded-interval propagation and interval arithmetic hardening:**
+   - **Root Cause:** `unboundedIv = { lo: -1.0e18, hi: 1.0e18 }` was smaller than `Int * Int` (`4.61e18`) and could be shrunk falsely into `i32Full` by `PyShr`/`PyFloorDiv`; `PyBitOr`, `PyBitXor`, and general `PyBitAnd` returned `i32Full` even for unbounded operands; `dropFlowBlocks` and `updateTupleRanges` seeded `collectUnwrappedAssignedStmts` / `mayExceedI32Expr` with `Set.empty` instead of already-unbounded variables in `flow.ranges`; `collectUnwrappedAssignedStmts` stopped after 3 passes; and `a & 0xFFFFFFFF` assignments were not tracked as `[0, 4294967295]`.
+   - **Fix (`Interval.purs`, `Refine.purs`, `Guard.purs`, `Int32Range.purs`):**
+     - Replaced `unboundedIv` with `{ lo: negate infinity, hi: infinity }`, enforced exact-integer bounds (`|x| <= f64SafeMax`) via `clampLo`/`clampHi`/`addHi`/`subLo`, and added `exactFloorDiv` so `PyShr`/`PyFloorDiv`/`PyMul` never shrink `±infinity` or lose float64 precision.
+     - Guarded `PyBitOr`, `PyBitXor`, and fallback `PyBitAnd` on `fitsI32` of both operands.
+     - Seeded `dropFlowBlocks` and `updateTupleRanges` with `unboundedVars flow.ranges` (preserving unboundedness across branch/loop copies, partial overwrites, simultaneous tuple swaps, `PyForRange` unbounded bounds, and nested `PyDef` captures), iterated `collectUnwrappedAssignedStmts` to a true fixed point, and tracked `PyBitAnd _ (PyRaw "0xFFFFFFFF")` in `knownExprInterval` and `mayExceedI32Expr`.
+   - **Verification:** Added 15 direct AST + Python 3.12/3.13 runtime soundness and precision tests in `tests/codegen/int32range-soundness.mjs` plus end-to-end oracle-verified PureScript regressions in `tests/codegen/diff-fuzz-regressions.mjs`.
+
 ---
 
 ## 3. Complete Verification Matrix
@@ -151,7 +176,7 @@ Ported cleanly onto `127f46d` in commits `e07efc0`, `88ba56c`, `63d40f9`, and `a
 | `npm run check:shell` | PASS | 4 shell scripts checked |
 | `npm run check:python` | PASS | 32 files (`python3.12` + `ruff`) |
 | `npm run test:golden` | PASS | 3 / 3 golden snapshots byte-for-byte |
-| `npm run test:codegen` | PASS | 22 passed, 0 failed, 1 skipped (native-only daemon test) |
+| `npm run test:codegen` | PASS | 24 passed, 0 failed, 1 skipped (native-only daemon test) |
 | `tools/test/run-passing.mjs --js --jobs 2 --mode both --all-pythons` | PASS | **322 passed, 0 failed**, 60 skipped (Python 3.12 + 3.13, modular + bundle) |
 | `purs-deflate` (in `/tmp`) | PASS | `PASS=215 FAIL=0 DIGEST=5a02fc5c` (3.12+3.13, modular+bundle) + bit-exact CLI gzip/checksum/decompress + 8/8 exit codes |
 | `purs-toml` (in `/tmp`) | PASS | `94/94` `Test.Main` (3.12+3.13) + `925/925` `toml-test` (`b339e2bb843d9513`) + bit-exact 37.7 KB roundtrip vs `purs` JS |
@@ -176,6 +201,6 @@ Ported cleanly onto `127f46d` in commits `e07efc0`, `88ba56c`, `63d40f9`, and `a
 
 ### Merge Notes for `blitz-fix/pypurs`
 
-- Branch `blitz-fix/pypurs` is a clean fast-forward descendant of `main` (`127f46d`) with 10 focused, Conventional Commits-validated commits (4 rebased multitype commits + 6 new fix, patch, perf, test, and report commits).
+- Branch `blitz-fix/pypurs` is a clean fast-forward descendant of `main` (`127f46d`) with focused, Conventional Commits-validated commits (4 rebased multitype commits + fix, patch, perf, Int32Range soundness hardening, test, and report commits).
 - After merging `blitz-fix/pypurs` into `main`, rebuild `bin/pypurs-native` (`npm run build:native`) and run `tests/codegen/daemon.mjs` to exercise the native daemon lifecycle test alongside the JS host suite.
 - Apply the 4 patches under `patches/*.patch` to their respective sibling `pypurs-*` repos, update `bootstrap-sources.json` pins once those repos commit, and remove `patches/` if desired after upstreaming.

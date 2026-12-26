@@ -46,6 +46,7 @@ const DEPS = [
   'prelude',
   'st',
   'strings',
+  'tailrec',
   'transformers',
   'tuples',
 ];
@@ -642,6 +643,217 @@ main = do
       assert.ok(
         /stepsRef = \(st \+ 1\)/.test(scanFn) || /stepsRef = \(stepsRef \+ 1\)/.test(scanFn),
         `Expected unwrapped stepsRef increment in boundedScan_u:\n${scanFn}`,
+      );
+    }
+  }
+});
+
+test('Int32Range soundness: optIfStmt post-branch flow, wrap32 overflow/underflow, and multi-type parity', () => {
+  writeSources({
+    'Main.purs': `module Main where
+
+import Control.Monad.Rec.Class (Step(..))
+import Control.Monad.ST as ST
+import Control.Monad.ST.Ref as STRef
+import Data.Int.Bits ((.&.), (.|.), (.^.), complement, shl, shr, zshr)
+import Data.Number as Num
+import Effect (Effect)
+import Effect.Console (log)
+import Partial.Unsafe (unsafePartial)
+import Prelude
+
+newtype WrappedInt = WrappedInt Int
+derive newtype instance Show WrappedInt
+
+data Tagged = TInt Int | TNum Number | TRec { a :: Int, b :: Number, s :: String }
+instance Show Tagged where
+  show (TInt n) = "I:" <> show n
+  show (TNum x) = "N:" <> show x
+  show (TRec r) = "R:" <> show r.a <> "," <> show r.b <> "," <> r.s
+
+-- P0 #1: Int32Range.optIfStmt + RefScalarize on inlined tailRecM/STRef
+-- (else exits via Done 0 while then updates r = 2147483647 before loop reads r + 1)
+ifExitElseMutThen :: Boolean -> Int
+ifExitElseMutThen cond = ST.run do
+  r <- STRef.new 0
+  sr <- STRef.new =<<
+    if cond then do
+      _ <- STRef.write 2147483647 r
+      pure (Loop 1)
+    else pure (Done 0)
+  ST.while ((\\s -> case s of
+      Loop _ -> true
+      _ -> false) <$> STRef.read sr) do
+    STRef.read sr >>= case _ of
+      Loop st -> do
+        e <-
+          if st == 99 then pure (Loop 2)
+          else do
+            v <- STRef.read r
+            pure (Done (v + 1))
+        _ <- STRef.write e sr
+        pure unit
+      Done _ -> pure unit
+  unsafePartial (case _ of Done b -> b) <$> STRef.read sr
+
+-- P0 #1 symmetric: then exits via Done 0 while else updates r = 2147483647
+ifExitThenMutElse :: Boolean -> Int
+ifExitThenMutElse cond = ST.run do
+  r <- STRef.new 0
+  sr <- STRef.new =<<
+    if cond then pure (Done 0)
+    else do
+      _ <- STRef.write 2147483647 r
+      pure (Loop 1)
+  ST.while ((\\s -> case s of
+      Loop _ -> true
+      _ -> false) <$> STRef.read sr) do
+    STRef.read sr >>= case _ of
+      Loop st -> do
+        e <-
+          if st == 99 then pure (Loop 2)
+          else do
+            v <- STRef.read r
+            pure (Done (v + 1))
+        _ <- STRef.write e sr
+        pure unit
+      Done _ -> pure unit
+  unsafePartial (case _ of Done b -> b) <$> STRef.read sr
+
+-- P0 #1 underflow variant: then sets r = -2147483648, loop computes v - 1
+ifExitElseUnderflow :: Boolean -> Int
+ifExitElseUnderflow cond = ST.run do
+  r <- STRef.new 0
+  sr <- STRef.new =<<
+    if cond then do
+      _ <- STRef.write (-2147483648) r
+      pure (Loop 1)
+    else pure (Done 0)
+  ST.while ((\\s -> case s of
+      Loop _ -> true
+      _ -> false) <$> STRef.read sr) do
+    STRef.read sr >>= case _ of
+      Loop st -> do
+        e <-
+          if st == 99 then pure (Loop 2)
+          else do
+            v <- STRef.read r
+            pure (Done (v - 1))
+        _ <- STRef.write e sr
+        pure unit
+      Done _ -> pure unit
+  unsafePartial (case _ of Done b -> b) <$> STRef.read sr
+
+-- P0 #2a: wrap32 overflow straddling i32Max without if
+noIfWrapOverflow :: Int -> String
+noIfWrapOverflow k =
+  let y = 2147483640 + mod k 10
+  in show y <> "|" <> show (y - 5)
+
+-- P0 #2b: wrap32 overflow straddling i32Max inside if branch
+ifWrapOverflow :: Int -> String
+ifWrapOverflow x =
+  if x >= 2147483640 then
+    let y = x + 5
+    in show y <> "|" <> show (y - 10)
+  else "0"
+
+-- P0 #2c: wrap32 underflow straddling i32Min inside if branch
+ifWrapUnderflow :: Int -> String
+ifWrapUnderflow x =
+  if x <= -2147483640 then
+    let y = x - 5
+    in show y <> "|" <> show (y + 10)
+  else "0"
+
+-- P0 #2d: wrap32 underflow straddling i32Min without if
+noIfWrapUnderflow :: Int -> String
+noIfWrapUnderflow k =
+  let y = (-2147483640) - mod k 10
+  in show y <> "|" <> show (y + 5)
+
+-- P0 #2e: single-expression nested wrap32 + chained double wraparound
+nestedAndChained :: Int -> String
+nestedAndChained k =
+  let
+    a = (2147483640 + mod k 10) - 5
+    b = ((-2147483640) - mod k 10) + 5
+    y = 2147483640 + mod k 10
+    z = y - 5
+    w = z + 10
+  in
+    show a <> "," <> show b <> "," <> show w
+
+-- P1 end-to-end: hoisted additive count loop + bitwise/shift/mul/div boundaries
+addLoop :: Int -> Int -> Int
+addLoop n step = go n 0
+  where
+  go i acc = if i <= 0 then acc else go (i - 1) (acc + step)
+
+bitwiseAndLoop :: Int -> String
+bitwiseAndLoop x =
+  let
+    s = addLoop 100000 50000
+    a = (s .|. 1) + (s .^. 3) + (s .&. x)
+    b = (shr s 1) + (zshr s 1) + (shl (s .&. 15) 28) + complement s
+  in
+    show s <> "|" <> show a <> "|" <> show b
+
+-- Multi-type + IEEE-754 companion check (ensuring zero unintended interference)
+multiTypeCheck :: Int -> String
+multiTypeCheck k =
+  let
+    wi = WrappedInt ((2147483640 + mod k 10) - 5)
+    nz = -0.0
+    isNegZero = nz == 0.0 && (1.0 / nz) < 0.0
+    nonAssocA = (1.0e16 + 1.0) - 1.0e16
+    nonAssocB = 1.0e16 + (1.0 - 1.0e16)
+    items =
+      [ TInt ((2147483640 + mod k 10) - 5)
+      , TNum (if Num.isNaN (Num.nan + 1.0) then 0.5 else -1.0)
+      , TRec { a: ifExitElseMutThen true, b: nonAssocA + nonAssocB, s: show isNegZero <> ":" <> show (Num.isFinite Num.infinity) }
+      ]
+  in
+    show wi <> "|" <> show items
+
+main :: Effect Unit
+main = do
+  log ("P0-1: " <> show [ifExitElseMutThen true, ifExitElseMutThen false])
+  log ("P0-1s: " <> show [ifExitThenMutElse false, ifExitThenMutElse true])
+  log ("P0-1u: " <> show [ifExitElseUnderflow true, ifExitElseUnderflow false])
+  log ("P0-2a: " <> show (map noIfWrapOverflow [0, 7, 8, 9]))
+  log ("P0-2b: " <> show (map ifWrapOverflow [2147483639, 2147483642, 2147483644, 2147483647]))
+  log ("P0-2c: " <> show (map ifWrapUnderflow [-2147483639, -2147483643, -2147483644, -2147483648]))
+  log ("P0-2d: " <> show (map noIfWrapUnderflow [0, 7, 8, 9]))
+  log ("P0-2e: " <> show (map nestedAndChained [7, 8, 9]))
+  log ("P1-bw: " <> bitwiseAndLoop (-1))
+  log ("MT: " <> multiTypeCheck 8)
+`,
+  });
+
+  const oracle = runPursOracle('int32range-soundness');
+  assert.equal(oracle.status, 0, oracle.stderr);
+
+  for (const mode of ['dev', 'release']) {
+    const { outDir, results } = compileAndRun('int32range-soundness', { mode });
+    for (const r of results) {
+      assert.equal(r.status, 0, `int32range-soundness --${mode} ${r.py} ${r.entry}: ${r.stderr}`);
+      assert.equal(r.stdout, oracle.stdout);
+    }
+    if (mode === 'release') {
+      const code = fs.readFileSync(path.join(outDir, '_ps', 'm_Main.py'), 'utf8');
+      // Verify RefScalarize fired on ifExitElseMutThen AND wrap32 was preserved on v + 1
+      const fn1 = sliceFn(code, 'ifExitElseMutThen');
+      assert.ok(!fn1.includes('_rt.Ref('), `Expected RefScalarize in ifExitElseMutThen:\n${fn1}`);
+      assert.ok(
+        fn1.includes('0x80000000'),
+        `Expected wrap32 preserved in ifExitElseMutThen:\n${fn1}`,
+      );
+      // Verify wrap32 was preserved after straddling overflow in noIfWrapOverflow
+      const fn2 = sliceFn(code, 'noIfWrapOverflow');
+      assert.ok(
+        fn2.includes('0x80000000'),
+        `Expected wrap32 preserved in noIfWrapOverflow:\n${fn2}`,
       );
     }
   }
