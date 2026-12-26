@@ -1,0 +1,95 @@
+diff --git a/src/Effect/Console.py b/src/Effect/Console.py
+index 73a9cd2..ac4aa98 100644
+--- a/src/Effect/Console.py
++++ b/src/Effect/Console.py
+@@ -5,37 +5,50 @@ import time as _time
+ _timers: dict[str, int] = {}
+ 
+ 
++def _safe_print(s, file=None):
++    target = sys.stdout if file is None else file
++    try:
++        print(s, file=target, flush=True)
++    except UnicodeEncodeError:
++        enc = getattr(target, "encoding", None) or "utf-8"
++        if enc.lower().replace("_", "-") in ("utf-8", "utf8"):
++            safe = "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in s)
++        else:
++            safe = s.encode(enc, errors="replace").decode(enc, errors="replace")
++        print(safe, file=target, flush=True)
++
++
+ def log(s):
+     def _eff():
+-        print(s, flush=True)
++        _safe_print(s)
+ 
+     return _eff
+ 
+ 
+ def warn(s):
+     def _eff():
+-        print(s, file=sys.stderr, flush=True)
++        _safe_print(s, file=sys.stderr)
+ 
+     return _eff
+ 
+ 
+ def error(s):
+     def _eff():
+-        print(s, file=sys.stderr, flush=True)
++        _safe_print(s, file=sys.stderr)
+ 
+     return _eff
+ 
+ 
+ def info(s):
+     def _eff():
+-        print(s, flush=True)
++        _safe_print(s)
+ 
+     return _eff
+ 
+ 
+ def debug(s):
+     def _eff():
+-        print(s, flush=True)
++        _safe_print(s)
+ 
+     return _eff
+ 
+@@ -52,7 +65,7 @@ def timeLog(s):
+         start = _timers.get(s)
+         if start is not None:
+             ms = (_time.perf_counter_ns() - start) / 1_000_000.0
+-            print(f"{s}: {ms:.3f}ms", flush=True)
++            _safe_print(f"{s}: {ms:.3f}ms")
+ 
+     return _eff
+ 
+@@ -62,7 +75,7 @@ def timeEnd(s):
+         start = _timers.pop(s, None)
+         if start is not None:
+             ms = (_time.perf_counter_ns() - start) / 1_000_000.0
+-            print(f"{s}: {ms:.3f}ms", flush=True)
++            _safe_print(f"{s}: {ms:.3f}ms")
+ 
+     return _eff
+ 
+@@ -73,14 +86,14 @@ def clear():
+ 
+ def group(s):
+     def _eff():
+-        print(s, flush=True)
++        _safe_print(s)
+ 
+     return _eff
+ 
+ 
+ def groupCollapsed(s):
+     def _eff():
+-        print(s, flush=True)
++        _safe_print(s)
+ 
+     return _eff
+ 
