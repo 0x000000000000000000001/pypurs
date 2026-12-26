@@ -95,7 +95,7 @@ Release-mode typed-AST (`BackendModule -> BackendModule`) optimization pipeline:
 | [`Pypurs.TastPass.Common.ScalarWorker`](../../src/Pypurs/TastPass/Common/ScalarWorker.purs) | Shared scalar countdown worker emitted after a thunk or counted endomorphism chain has been proven safe. |
 | [`Pypurs.TastPass.Common.Scope`](../../src/Pypurs/TastPass/Common/Scope.purs) | Shared lexical scope queries, capture-avoiding traversals, substitutions, and local-availability descents across Pypurs.TastPass. |
 | [`Pypurs.TastPass.Common.ScopeWalk`](../../src/Pypurs/TastPass/Common/ScopeWalk.purs) | Direct, zero-closure, short-circuiting traversals over `BackendSyntax` for `Pypurs.TastPass.Common.Scope` and bounded AST size queries. |
-| [`Pypurs.TastPass.CountedEndoFusion`](../../src/Pypurs/TastPass/CountedEndoFusion.purs) | Fuse closed iterated endofunction composition chains (e.g. Church-style builders and additive/multiplicative compositions applied to pure scalar `Int -> Int` callbacks) into guarded counted TCO loops. |
+| [`Pypurs.TastPass.CountedEndoFusion`](../../src/Pypurs/TastPass/CountedEndoFusion.purs) | Fuse closed iterated endofunction composition chains (e.g. Church-style builders and additive/multiplicative compositions applied to pure scalar `a -> a` callbacks across `Int`, `Number`, `String`, and `Boolean`) into guarded counted TCO loops. |
 | [`Pypurs.TastPass.CountedEndoFusion.Discover`](../../src/Pypurs/TastPass/CountedEndoFusion/Discover.purs) | Producer discovery for `Pypurs.TastPass.CountedEndoFusion`: proves recursive base builders and additive/multiplicative compositions. |
 | [`Pypurs.TastPass.CountedEndoFusion.Emit`](../../src/Pypurs/TastPass/CountedEndoFusion/Emit.purs) | Iteration-count polynomials, overflow bounds, and guarded TCO worker emission for `Pypurs.TastPass.CountedEndoFusion`. |
 | [`Pypurs.TastPass.GenericDeforest`](../../src/Pypurs/TastPass/GenericDeforest.purs) | General deforestation of `Data.Generic.Rep` typeclass derivations (`Data.Eq.Generic.genericEq`, `Data.Ord.Generic.genericCompare`, `Data.Show.Generic.genericShow`). |
@@ -116,7 +116,7 @@ Release-mode typed-AST (`BackendModule -> BackendModule`) optimization pipeline:
 | [`Pypurs.TastPass.StaticSpec.RecAnalysis`](../../src/Pypurs/TastPass/StaticSpec/RecAnalysis.purs) | Analysis and static-argument predicates for self-recursive worker-wrapper specialization (`Pypurs.TastPass.StaticSpec.RecSpec`), supporting both curried (`Abs`/`App`) and uncurried (`UncurriedAbs`/`UncurriedApp`) functions across same-module and cross-module boundaries. |
 | [`Pypurs.TastPass.StaticSpec.RecSpec`](../../src/Pypurs/TastPass/StaticSpec/RecSpec.purs) | Self-recursive static-parameter worker-wrapper specialization. |
 | [`Pypurs.TastPass.StaticSpec.Support`](../../src/Pypurs/TastPass/StaticSpec/Support.purs) | Shared staged-function peeling, same-module and cross-module static record dictionary extraction, purity checks, and capture-avoiding instantiation for `Pypurs.TastPass.StaticSpec`. |
-| [`Pypurs.TastPass.ThunkFusion`](../../src/Pypurs/TastPass/ThunkFusion.purs) | Fuse an immediately forced, closed thunk chain into a scalar TCO worker. |
+| [`Pypurs.TastPass.ThunkFusion`](../../src/Pypurs/TastPass/ThunkFusion.purs) | Fuse an immediately forced, closed thunk chain into a scalar TCO worker across `Int`, `Number` (strict per-step IEEE-754 order, no reassociation), `String`, and `Boolean`. |
 
 ## Code Generation
 
