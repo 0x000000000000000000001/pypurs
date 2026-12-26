@@ -1,6 +1,6 @@
 # Source map
 
-Generated from module headers by `npm run docs:source-map` (124 modules across 10 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
+Generated from module headers by `npm run docs:source-map` (127 modules across 10 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
 
 ## Layers
 
@@ -13,7 +13,7 @@ Generated from module headers by `npm run docs:source-map` (124 modules across 1
 | [Foreign Function Interface](#foreign-function-interface) | `Pypurs.Foreign.*` | 4 | Idiomatic Python FFI scanning, pure FFI shim analysis, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution. |
 | [TAST Optimization Passes](#tast-optimization-passes) | `Pypurs.TastPass.*` | 28 | Release-mode typed-AST (`BackendModule -> BackendModule`) optimization pipeline: ThunkFusion, CountedEndoFusion, GenericDeforest, cross-module StaticSpec, and Simplify. |
 | [Code Generation](#code-generation) | `Pypurs.CodeGen.*` | 22 | TAST-to-Python lowering, TCO loop synthesis, binding groups, primitive/Int32/string/array/ST intrinsics, and direct Effect/ST loops. |
-| [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 20 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
+| [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 23 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
 | [Printer & Runtime](#printer-runtime) | `Pypurs.Printer`, `Pypurs.Printer.*` | 3 | Typed Python 3.12+ module, bundle, literal, entrypoint, and shared zero-dependency stdlib runtime rendering. |
 | [Build, Cache & Parallel Execution](#build-cache-parallel-execution) | `Pypurs.Build.*` | 20 | Content-addressed modular binary cache v3, stub cache, early cutoff validation, targeted `.pyc` invalidation, build profiling, parallel workers, and watch polling. |
 
@@ -158,15 +158,18 @@ Post-lowering Python AST optimization pipeline: loop capture freezing, lambda li
 | [`Pypurs.PyPass.FreezeLoopCaptures`](../../src/Pypurs/PyPass/FreezeLoopCaptures.purs) | Pure Python AST pass that freezes loop-mutated free variables captured by `PyLambda` or `PyDef` inside `while` / `for` loops (including TCO loops), preventing Python's late-binding closure capture bug. |
 | [`Pypurs.PyPass.InlineLeaf`](../../src/Pypurs/PyPass/InlineLeaf.purs) | General module-local leaf helper inliner for tiny single-expression capture-free Python functions (e.g., bounds-checked array peekers). |
 | [`Pypurs.PyPass.Int32Range`](../../src/Pypurs/PyPass/Int32Range.purs) | Sound interval range analysis over Python 32-bit PureScript `Int` expressions: eliminates provably overflow-free `((x + 0x80000000) & 0xFFFFFFFF) - 0x80000000` wraps and unnecessary `int(float(a) * float(b))` conversions while preserving exact 32-bit two's-complement wrap semantics whenever overflow or IEEE-754 float64 precision loss is possible. |
+| [`Pypurs.PyPass.Int32Range.Facts`](../../src/Pypurs/PyPass/Int32Range/Facts.purs) | Pure integer-variable classification, copy-equivalence tracking, and boolean-flag condition provenance helpers for `Pypurs.PyPass.Int32Range`. |
 | [`Pypurs.PyPass.Int32Range.Guard`](../../src/Pypurs/PyPass/Int32Range/Guard.purs) | Guarded 32-bit integer wrap lowering and ternary-assignment CSE helpers for `Pypurs.PyPass.Int32Range`. |
 | [`Pypurs.PyPass.Int32Range.Interval`](../../src/Pypurs/PyPass/Int32Range/Interval.purs) | Sound interval arithmetic helpers for `Pypurs.PyPass.Int32Range`. |
+| [`Pypurs.PyPass.Int32Range.Refine`](../../src/Pypurs/PyPass/Int32Range/Refine.purs) | Sound conditional interval refinement helpers for `Pypurs.PyPass.Int32Range`. |
 | [`Pypurs.PyPass.LambdaLift`](../../src/Pypurs/PyPass/LambdaLift.purs) | Pure Python AST pass that lambda-lifts deeply nested `def` declarations to module top-level so emitted Python stays well below CPython's hard MAXINDENT = 100 parser limit for arbitrarily deep monadic `do` chains. |
 | [`Pypurs.PyPass.LoopOpt`](../../src/Pypurs/PyPass/LoopOpt.purs) | Pure Python AST loop optimizations: 1. ScalarInduction: closed-form affine/triangular Int32 TCO accumulators (guarded n >= 0). |
 | [`Pypurs.PyPass.MaybeDeforest`](../../src/Pypurs/PyPass/MaybeDeforest.purs) | Pure Python AST pass eliminating ephemeral `Maybe` tuple allocations when immediately produced as `((1, val) if cond else (0,))` and consumed by tag match. |
 | [`Pypurs.PyPass.Peephole`](../../src/Pypurs/PyPass/Peephole.purs) | General semantics-preserving Python AST peephole pass: 1. Exact IEEE-754 boolean/comparison simplifications and constant folding. |
 | [`Pypurs.PyPass.Peephole.Compare`](../../src/Pypurs/PyPass/Peephole/Compare.purs) | Fuse inline 3-way `ord*Impl` comparisons (`lt if a < b else (eq if a == b else gt)`) with immediate `Ordering` tag dispatches (both `min`/`max` ternaries and statement-level 3-way `if`/`elif`/`else` chains). |
 | [`Pypurs.PyPass.Peephole.TupleUnpack`](../../src/Pypurs/PyPass/Peephole/TupleUnpack.purs) | Straight-line known-tuple constant-tag propagation and non-escaping tuple temporary unpacking for Python AST blocks. |
-| [`Pypurs.PyPass.Pipeline`](../../src/Pypurs/PyPass/Pipeline.purs) | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `InlineLeaf` -> `Peephole` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `SubscriptCse` -> `DeadLocal` -> `Int32Range` -> `FlattenDeepExpr`). |
+| [`Pypurs.PyPass.Pipeline`](../../src/Pypurs/PyPass/Pipeline.purs) | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `InlineLeaf` -> `Peephole` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `RefScalarize` -> `SubscriptCse` -> `DeadLocal` -> `Int32Range` -> `FlattenDeepExpr`). |
+| [`Pypurs.PyPass.RefScalarize`](../../src/Pypurs/PyPass/RefScalarize.purs) | General, multi-type scalarization of local non-escaping `_rt.Ref(init)` allocations inside function bodies. |
 | [`Pypurs.PyPass.SelfTailRec`](../../src/Pypurs/PyPass/SelfTailRec.purs) | Pure Python AST pass converting direct self-tail-recursive functions (including `Effect`/`ST` `_e` workers) into `while True:` loops. |
 | [`Pypurs.PyPass.SubscriptCse`](../../src/Pypurs/PyPass/SubscriptCse.purs) | General local subscript CSE for immutable ADT/tuple field accesses inside Python functions (hoisting unconditionally evaluated `v[k]` reads reused across guards and branch bodies into fast local variables). |
 | [`Pypurs.PyPass.TcoRecordOpt`](../../src/Pypurs/PyPass/TcoRecordOpt.purs) | Pure Python AST pass that scalarizes/updates uniquely owned TCO record accumulators in place after cloning the updated dict spine once on entry, preserving full caller immutability and read-before-write semantics. |

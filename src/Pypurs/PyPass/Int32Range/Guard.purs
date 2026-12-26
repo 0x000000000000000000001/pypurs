@@ -232,37 +232,54 @@ collectAssignedStmt acc = case _ of
     _ -> a
 
 isGuaranteedI32Rhs :: PyExpr -> Boolean
-isGuaranteedI32Rhs = case _ of
-  PyInt _ -> true
-  PyBinary PyMod _ (PyInt m) | m > 0 -> true
-  PyBinary PyBitAnd _ (PyInt m) | m >= 0 -> true
-  PyBinary PyBitAnd (PyInt m) _ | m >= 0 -> true
-  PyCall (PyRaw "ord") [ _ ] -> true
-  PyCall (PyRaw "len") [ _ ] -> true
-  e -> isWrap32 e
+isGuaranteedI32Rhs = not <<< mayExceedI32Expr Set.empty
+
+mayExceedI32Expr :: Set String -> PyExpr -> Boolean
+mayExceedI32Expr unw expr = case unwrapWrap32 expr of
+  Just _ -> false
+  Nothing -> case expr of
+    PyVar (Qualified Nothing id_) -> Set.member (identToString id_) unw
+    PyBinary PyMod _ (PyInt m) | m > 0 -> false
+    PyBinary PyBitAnd _ (PyInt m) | m >= 0 -> false
+    PyBinary PyBitAnd (PyInt m) _ | m >= 0 -> false
+    PyBinary PyShr (PyBinary PyBitAnd _ (PyRaw "0xFFFFFFFF")) (PyInt s)
+      | s >= 1 && s <= 31 -> false
+    PyBinary PyShr a (PyInt s) | s >= 0 && s <= 31 -> mayExceedI32Expr unw a
+    PyBinary op _ _ ->
+      op == PyAdd || op == PySub || op == PyMul || op == PyShl || op == PyFloorDiv
+        || op == PyShr
+        || op == PyBitAnd
+        || op == PyBitOr
+        || op == PyBitXor
+    PyUnary op _ -> op == PyNeg || op == PyBitNot
+    PyTernary _ t f -> mayExceedI32Expr unw t || mayExceedI32Expr unw f
+    _ -> false
 
 -- | Collect local variables assigned a non-wrap32 expression that may exceed
--- | signed 32-bit bounds (e.g. hoisted `LoopOpt.tryAdditiveCountLoop` accumulators).
+-- | signed 32-bit bounds (e.g. hoisted `LoopOpt.tryAdditiveCountLoop` accumulators)
+-- | or copied from such a variable.
 collectUnwrappedAssignedStmts :: Set String -> Array PyStmt -> Set String
-collectUnwrappedAssignedStmts acc stmts = foldl collectUnwrappedStmt acc stmts
+collectUnwrappedAssignedStmts acc0 stmts =
+  let
+    u1 = foldl (collectUnwrappedStmt acc0) acc0 stmts
+    u2 = foldl (collectUnwrappedStmt u1) u1 stmts
+  in
+    foldl (collectUnwrappedStmt u2) u2 stmts
 
-collectUnwrappedStmt :: Set String -> PyStmt -> Set String
-collectUnwrappedStmt acc = case _ of
+collectUnwrappedStmt :: Set String -> Set String -> PyStmt -> Set String
+collectUnwrappedStmt unw acc = case _ of
   PyAssign (PyVar (Qualified Nothing id_)) rhs ->
-    if isGuaranteedI32Rhs rhs then acc else Set.insert (identToString id_) acc
+    if mayExceedI32Expr unw rhs then Set.insert (identToString id_) acc else acc
   PyAssign (PyTuple xs) (PyTuple ys) ->
     foldl addPair acc (Array.zip xs ys)
-  PyAssign (PyTuple xs) _ -> foldl addVar acc xs
-  PyIf _ t f -> collectUnwrappedAssignedStmts (collectUnwrappedAssignedStmts acc t) f
-  PyWhile _ b -> collectUnwrappedAssignedStmts acc b
-  PyForRange _ _ _ b -> collectUnwrappedAssignedStmts acc b
-  PyForIn _ _ b -> collectUnwrappedAssignedStmts acc b
+  PyIf _ t f ->
+    foldl (collectUnwrappedStmt unw) (foldl (collectUnwrappedStmt unw) acc t) f
+  PyWhile _ b -> foldl (collectUnwrappedStmt unw) acc b
+  PyForRange _ _ _ b -> foldl (collectUnwrappedStmt unw) acc b
+  PyForIn _ _ b -> foldl (collectUnwrappedStmt unw) acc b
   _ -> acc
   where
   addPair a (Tuple lhs rhs) = case lhs of
-    PyVar (Qualified Nothing id_) | not (isGuaranteedI32Rhs rhs) ->
+    PyVar (Qualified Nothing id_) | mayExceedI32Expr unw rhs ->
       Set.insert (identToString id_) a
-    _ -> a
-  addVar a = case _ of
-    PyVar (Qualified Nothing id_) -> Set.insert (identToString id_) a
     _ -> a

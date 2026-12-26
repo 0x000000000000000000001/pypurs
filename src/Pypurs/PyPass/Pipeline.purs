@@ -1,4 +1,4 @@
--- | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `InlineLeaf` -> `Peephole` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `SubscriptCse` -> `DeadLocal` -> `Int32Range` -> `FlattenDeepExpr`).
+-- | Pure Python AST pass pipeline (`SelfTailRec` -> `MaybeDeforest` -> `InlineLeaf` -> `Peephole` -> `FreezeLoopCaptures` -> `LoopOpt` -> `TcoRecordOpt` -> `LambdaLift` -> `RefScalarize` -> `SubscriptCse` -> `DeadLocal` -> `Int32Range` -> `FlattenDeepExpr`).
 module Pypurs.PyPass.Pipeline
   ( runPyPasses
   ) where
@@ -13,6 +13,7 @@ import Pypurs.PyPass.LambdaLift as LambdaLift
 import Pypurs.PyPass.LoopOpt as LoopOpt
 import Pypurs.PyPass.MaybeDeforest as MaybeDeforest
 import Pypurs.PyPass.Peephole as Peephole
+import Pypurs.PyPass.RefScalarize as RefScalarize
 import Pypurs.PyPass.SelfTailRec as SelfTailRec
 import Pypurs.PyPass.SubscriptCse as SubscriptCse
 import Pypurs.PyPass.TcoRecordOpt as TcoRecordOpt
@@ -29,7 +30,8 @@ runPyPasses devMode mod =
     loopOpt =
       if devMode then frozen else TcoRecordOpt.optimizeModule (LoopOpt.optimizeModule frozen)
     lifted = LambdaLift.liftModule loopOpt
-    cse = if devMode then lifted else SubscriptCse.optimizeModule lifted
+    refs = if devMode then lifted else RefScalarize.optimizeModule lifted
+    cse = if devMode then refs else SubscriptCse.optimizeModule refs
     cleaned = if devMode then cse else DeadLocal.cleanModule cse
     ranged = if devMode then cleaned else Int32Range.optimizeModule cleaned
   in

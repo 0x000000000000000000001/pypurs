@@ -9,6 +9,7 @@ module Pypurs.CodeGen.Intrinsics.Array
 
 import Prelude
 
+import Data.Array as Array
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
@@ -173,23 +174,13 @@ matchArrayStEffect env cb modName fnName args = case modName, fnName, args of
   "Data.Array.ST", "popImpl", [ justE, nothingE, xsE ] ->
     Just (emitStPop env cb justE nothingE xsE)
   "Data.Array.ST.Partial", "peekImpl", [ iE, xsE ] ->
-    let
-      ri = cb.lowerExpr env iE
-      rxs = cb.lowerExpr ri.env xsE
-    in
-      Just { stmts: ri.stmts <> rxs.stmts, expr: PyIndex rxs.expr ri.expr, env: rxs.env }
+    Just (emitStPartialPeek env cb iE xsE)
+  "Data.Array.ST.Partial", "peek", [ _, iE, xsE ] ->
+    Just (emitStPartialPeek env cb iE xsE)
   "Data.Array.ST.Partial", "pokeImpl", [ iE, vE, xsE ] ->
-    let
-      ri = cb.lowerExpr env iE
-      rv = cb.lowerExpr ri.env vE
-      rxs = cb.lowerExpr rv.env xsE
-    in
-      Just
-        { stmts: ri.stmts <> rv.stmts <> rxs.stmts <>
-            [ PyAssign (PyIndex rxs.expr ri.expr) rv.expr ]
-        , expr: PyUnit
-        , env: rxs.env
-        }
+    Just (emitStPartialPoke env cb iE vE xsE)
+  "Data.Array.ST.Partial", "poke", [ _, iE, vE, xsE ] ->
+    Just (emitStPartialPoke env cb iE vE xsE)
   _, _, _ -> Nothing
 
 copyList :: CodegenEnv -> ArrayCallbacks -> TcoExpr -> Lowered
@@ -198,6 +189,43 @@ copyList env cb xs =
     r = cb.lowerExpr env xs
   in
     r { expr = PyCall (PyAttr r.expr "copy") [] }
+
+emitStPartialPeek :: CodegenEnv -> ArrayCallbacks -> TcoExpr -> TcoExpr -> Lowered
+emitStPartialPeek env cb iE xsE =
+  let
+    ri = cb.lowerExpr env iE
+    rxs = cb.lowerExpr ri.env xsE
+  in
+    if Array.null rxs.stmts then
+      { stmts: ri.stmts, expr: PyIndex rxs.expr ri.expr, env: rxs.env }
+    else
+      let
+        Tuple iv env1 = bindIfComplex "idx" ri.expr rxs.env
+      in
+        { stmts: ri.stmts <> iv.stmts <> rxs.stmts, expr: PyIndex rxs.expr iv.expr, env: env1 }
+
+emitStPartialPoke :: CodegenEnv -> ArrayCallbacks -> TcoExpr -> TcoExpr -> TcoExpr -> Lowered
+emitStPartialPoke env cb iE vE xsE =
+  let
+    ri = cb.lowerExpr env iE
+    rv = cb.lowerExpr ri.env vE
+    rxs = cb.lowerExpr rv.env xsE
+  in
+    if Array.null rv.stmts && Array.null rxs.stmts then
+      { stmts: ri.stmts <> [ PyAssign (PyIndex rxs.expr ri.expr) rv.expr ]
+      , expr: PyUnit
+      , env: rxs.env
+      }
+    else
+      let
+        Tuple iv env1 = bindIfComplex "idx" ri.expr rxs.env
+        Tuple vv env2 = bindIfComplex "val" rv.expr env1
+      in
+        { stmts: ri.stmts <> iv.stmts <> rv.stmts <> vv.stmts <> rxs.stmts <>
+            [ PyAssign (PyIndex rxs.expr iv.expr) vv.expr ]
+        , expr: PyUnit
+        , env: env2
+        }
 
 emitIndexedMaybe
   :: CodegenEnv -> ArrayCallbacks -> TcoExpr -> TcoExpr -> TcoExpr -> TcoExpr -> Lowered

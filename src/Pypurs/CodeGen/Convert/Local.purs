@@ -182,6 +182,7 @@ lowerSingleEffect cb env = case _ of
   TcoExpr _ (PrimEffect pe) -> emitPrimEffectExpr cb env pe
   TcoExpr _ (EffectPure a) -> cb.lowerExpr env a
   TcoExpr _ (App fn args)
+    | Just r <- Intrinsics.tryUncurriedEffectIntrinsic env cb fn (NonEmptyArray.toArray args) -> r
     | Just { worker, arity } <- lookupEffectWorker env fn
     , Array.length (NonEmptyArray.toArray args) == arity ->
         let
