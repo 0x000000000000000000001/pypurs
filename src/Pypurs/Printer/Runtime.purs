@@ -28,7 +28,9 @@ printRuntime helpers =
             || need RN.intZshrHelper
             || need RN.intComplementHelper then Just runtimeInt32
         else Nothing
-      , if need RN.numDivHelper || need RN.numModHelper then Just runtimeNumber else Nothing
+      , if need RN.numDivHelper || need RN.numModHelper || need RN.numPowHelper then Just
+          runtimeNumber
+        else Nothing
       , if need RN.failHelper then Just runtimeFail else Nothing
       , if need RN.refClass then Just runtimeRef else Nothing
       , if need RN.leftClass then Just runtimeLeft else Nothing
@@ -36,6 +38,7 @@ printRuntime helpers =
       , Just runtimeFfiHelpers
       , Just runtimeAffBridge
       , Just runtimeAffCancel
+      , Just runtimeSafeStdio
       , Just runtimeRunMain
       ]
   in
@@ -47,6 +50,7 @@ runtimeHeader = String.joinWith "\n"
   , "from __future__ import annotations"
   , ""
   , "import asyncio"
+  , "import codecs"
   , "import inspect"
   , "import math"
   , "import sys"
@@ -139,6 +143,40 @@ runtimeNumber = String.joinWith "\n"
   , "    if y == 0.0 or math.isnan(x) or math.isnan(y) or math.isinf(x):"
   , "        return math.nan"
   , "    return math.fmod(x, y)"
+  , ""
+  , ""
+  , "def _is_odd_int(p: float) -> bool:"
+  , "    return math.isfinite(p) and p == math.trunc(p) and abs(p) < 9007199254740992.0 and (int(p) & 1) == 1"
+  , ""
+  , ""
+  , "def num_pow(n: float, p: float) -> float:"
+  , "    if math.isnan(p):"
+  , "        return math.nan"
+  , "    if p == 0.0:"
+  , "        return 1.0"
+  , "    if math.isnan(n):"
+  , "        return math.nan"
+  , "    if math.fabs(n) == 1.0 and math.isinf(p):"
+  , "        return math.nan"
+  , "    if n == 0.0:"
+  , "        neg_odd = math.copysign(1.0, n) < 0.0 and _is_odd_int(p)"
+  , "        if p > 0.0:"
+  , "            return -0.0 if neg_odd else 0.0"
+  , "        return -math.inf if neg_odd else math.inf"
+  , "    if math.isinf(n) and n < 0.0:"
+  , "        odd = _is_odd_int(p)"
+  , "        if p > 0.0:"
+  , "            return -math.inf if odd else math.inf"
+  , "        return -0.0 if odd else 0.0"
+  , "    try:"
+  , "        res = math.pow(n, p)"
+  , "        if res == 0.0:"
+  , "            return -0.0 if (n < 0.0 and _is_odd_int(p)) else 0.0"
+  , "        return res"
+  , "    except ValueError:"
+  , "        return math.nan"
+  , "    except OverflowError:"
+  , "        return -math.inf if (n < 0.0 and _is_odd_int(p)) else math.inf"
   ]
 
 runtimeFail :: String
@@ -214,6 +252,7 @@ runtimeFfiHelpers = String.joinWith "\n"
   , ""
   , "_pending_tasks: set[asyncio.Task[Any]] = sys.modules.setdefault('_pypurs_pending_tasks', set())"
   , "_unhandled_errors: list[BaseException] = sys.modules.setdefault('_pypurs_unhandled_errors', [])"
+  , "_exit_code: list[int | None] = sys.modules.setdefault('_pypurs_exit_code', [None])"
   ]
 
 runtimeAffBridge :: String
@@ -280,6 +319,30 @@ runtimeAffCancel = String.joinWith "\n"
   , "    return _cancel"
   ]
 
+runtimeSafeStdio :: String
+runtimeSafeStdio = String.joinWith "\n"
+  [ "def _replace_surrogates(err: UnicodeError) -> tuple[bytes, int]:"
+  , "    if isinstance(err, UnicodeEncodeError):"
+  , "        enc = err.encoding.lower().replace('_', '-')"
+  , "        if enc in ('utf-8', 'utf8'):"
+  , "            return (b'\\xef\\xbf\\xbd' * (err.end - err.start), err.end)"
+  , "        return (b'?' * (err.end - err.start), err.end)"
+  , "    raise err"
+  , ""
+  , ""
+  , "codecs.register_error('pypurs_utf8_replace', _replace_surrogates)"
+  , ""
+  , ""
+  , "def _enable_safe_stdio() -> None:"
+  , "    for stream in (sys.stdout, sys.stderr):"
+  , "        reconf = getattr(stream, 'reconfigure', None)"
+  , "        if callable(reconf):"
+  , "            try:"
+  , "                reconf(errors='pypurs_utf8_replace')"
+  , "            except Exception:"
+  , "                pass"
+  ]
+
 runtimeRunMain :: String
 runtimeRunMain = String.joinWith "\n"
   [ "def _call_main(main_eff: Callable[..., Any]) -> Any:"
@@ -294,6 +357,7 @@ runtimeRunMain = String.joinWith "\n"
   , ""
   , ""
   , "def run_main(main_eff: Callable[..., Any]) -> None:"
+  , "    _enable_safe_stdio()"
   , "    if sys.getrecursionlimit() < 10000:"
   , "        sys.setrecursionlimit(10000)"
   , "    _unhandled_errors.clear()"
@@ -314,4 +378,12 @@ runtimeRunMain = String.joinWith "\n"
   , "            raise _unhandled_errors.pop(0)"
   , ""
   , "    asyncio.run(_driver())"
+  , "    code = _exit_code[0]"
+  , "    if code is None:"
+  , "        proc_mod = sys.modules.get('_ps.f_Node__Process')"
+  , "        get_exit = getattr(proc_mod, 'getExitCodeImpl', None) if proc_mod is not None else None"
+  , "        if callable(get_exit):"
+  , "            code = get_exit()"
+  , "    if isinstance(code, int) and not isinstance(code, bool) and code != 0:"
+  , "        sys.exit(code)"
   ]

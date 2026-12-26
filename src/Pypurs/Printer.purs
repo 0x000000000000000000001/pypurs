@@ -114,7 +114,8 @@ printBundleFromBlocks mainMod runtimeSrc blocks =
         <> "    UNIT=UNIT, binding=binding, i32=i32, int_div=int_div, int_mod=int_mod,\n"
         <>
           "    int_shl=int_shl, int_shr=int_shr, int_zshr=int_zshr, int_complement=int_complement,\n"
-        <> "    num_div=num_div, num_mod=num_mod, fail=fail, Ref=Ref, LeftBox=LeftBox,\n"
+        <>
+          "    num_div=num_div, num_mod=num_mod, num_pow=num_pow, fail=fail, Ref=Ref, LeftBox=LeftBox,\n"
         <> "    TcoJump=TcoJump, is_tco_jump=is_tco_jump,\n"
         <>
           "    MissingFfi=MissingFfi, pypurs_export=pypurs_export, load_ffi_module=load_ffi_module,\n"

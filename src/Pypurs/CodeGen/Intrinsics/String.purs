@@ -67,6 +67,15 @@ matchStringPure env lowerExpr modName fnName args = case modName, fnName, args o
                 [ PyCall (PyRaw "map") [ PyRaw "chr", rc.expr ] ]
             }
       )
+  "Data.String.Common", "trim", [ s ] ->
+    let
+      rs = lowerExpr env s
+    in
+      Just
+        { stmts: rs.stmts
+        , expr: PyCall (PyAttr rs.expr "strip") [ PyStr ecmaWhitespace ]
+        , env: rs.env
+        }
   "Data.String.Common", "joinWith", [ sep, xs ] ->
     let
       rs = lowerExpr env sep
@@ -78,6 +87,12 @@ matchStringPure env lowerExpr modName fnName args = case modName, fnName, args o
         , env: rx.env
         }
   _, _, _ -> Nothing
+
+-- | Exact 25-character ECMAScript WhiteSpace + LineTerminator set (includes U+FEFF BOM,
+-- | excludes Python-only U+001C..U+001F and U+0085).
+ecmaWhitespace :: String
+ecmaWhitespace =
+  "\t\n\x000b\x000c\r \x00a0\x1680\x2000\x2001\x2002\x2003\x2004\x2005\x2006\x2007\x2008\x2009\x200a\x2028\x2029\x202f\x205f\x3000\xfeff"
 
 emitAsciiFast1
   :: CodegenEnv

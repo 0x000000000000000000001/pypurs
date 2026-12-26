@@ -16,6 +16,7 @@ module Pypurs.RuntimeNames
   , intComplementHelper
   , numDivHelper
   , numModHelper
+  , numPowHelper
   , failHelper
   , refClass
   , leftClass
@@ -77,6 +78,9 @@ numDivHelper = "num_div"
 
 numModHelper :: String
 numModHelper = "num_mod"
+
+numPowHelper :: String
+numPowHelper = "num_pow"
 
 failHelper :: String
 failHelper = "fail"

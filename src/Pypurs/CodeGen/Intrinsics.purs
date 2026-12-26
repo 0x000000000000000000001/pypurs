@@ -21,6 +21,7 @@ import Pypurs.CodeGen.Intrinsics.Array
 import Pypurs.CodeGen.Intrinsics.String (bindIfComplex, matchStringPure)
 import Pypurs.CodeGen.Intrinsics.Traversable (emitTraverseArray)
 import Pypurs.PyAst (PyBinaryOp(..), PyExpr(..), PyStmt)
+import Pypurs.RuntimeNames as RN
 import PureScript.Backend.Optimizer.Codegen.Tco (TcoExpr)
 
 type Lowered = { stmts :: Array PyStmt, expr :: PyExpr, env :: CodegenEnv }
@@ -66,6 +67,16 @@ matchPure env cb modName fnName args = case modName, fnName, args of
     Just (let rc = cb.lowerExpr env c in rc { expr = PyCall (PyRaw "ord") [ rc.expr ] })
   "Control.Monad.ST.Internal", "run", [ eff ] ->
     Just (let re = cb.lowerExpr env eff in re { expr = PyCall re.expr [] })
+  "Data.Number", "pow", [ n, p ] ->
+    let
+      rn = cb.lowerExpr env n
+      rp = cb.lowerExpr rn.env p
+    in
+      Just
+        { stmts: rn.stmts <> rp.stmts
+        , expr: PyRuntimeCall RN.numPowHelper [ rn.expr, rp.expr ]
+        , env: rp.env
+        }
   "Data.Ord", "ordBooleanImpl", [ lt, eq_, gt, a, b ] -> Just (emitOrdImpl env cb lt eq_ gt a b)
   "Data.Ord", "ordCharImpl", [ lt, eq_, gt, a, b ] -> Just (emitOrdImpl env cb lt eq_ gt a b)
   "Data.Ord", "ordIntImpl", [ lt, eq_, gt, a, b ] -> Just (emitOrdImpl env cb lt eq_ gt a b)

@@ -270,6 +270,7 @@ isPureRuntimeHelper h = Array.elem h
   , "int_complement"
   , "num_div"
   , "num_mod"
+  , "num_pow"
   , "is_tco_jump"
   ]
 

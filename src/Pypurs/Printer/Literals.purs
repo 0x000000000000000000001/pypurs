@@ -83,9 +83,22 @@ escapePyCp cp =
       9 -> "\\t"
       _
         | code < 32 || code == 127 -> "\\x" <> padHex 2 code
-        | code >= 0xD800 && code <= 0xDFFF -> "\\u" <> padHex 4 code
+        | (code >= 0xD800 && code <= 0xDFFF) || isInvisibleUnicodeWs code ->
+            "\\u" <> padHex 4 code
         | code > 0xFFFF -> "\\U" <> padHex 8 code
         | otherwise -> SCP.singleton cp
+
+isInvisibleUnicodeWs :: Int -> Boolean
+isInvisibleUnicodeWs code =
+  code == 0x00A0
+    || code == 0x1680
+    || (code >= 0x2000 && code <= 0x200A)
+    || code == 0x2028
+    || code == 0x2029
+    || code == 0x202F
+    || code == 0x205F
+    || code == 0x3000
+    || code == 0xFEFF
 
 padHex :: Int -> Int -> String
 padHex width n =
