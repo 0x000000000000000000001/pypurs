@@ -40,6 +40,7 @@ import Pypurs.Build.Metrics as Metrics
 import Pypurs.Frontend.MuHost as Host
 import Pypurs.Frontend.MuHost.Fs as HostFs
 import Pypurs.Frontend.Path (joinPath)
+import PureScript.Backend.Optimizer.Cache (beginPurmetaBuild)
 
 type BuildRunner = Maybe WarmBackendRef -> Options -> Effect Int
 
@@ -123,6 +124,7 @@ serveLoop server cacheRef warmRef tickRef runBuild = do
     "build" -> do
       reply <- handleBuildRequest cacheRef warmRef tickRef runBuild req.cwd req.args
       Ffi.daemonReplyBuild req.conn reply.exitCode reply.stdout reply.stderr
+      beginPurmetaBuild
       serveLoop server cacheRef warmRef tickRef runBuild
     _ ->
       serveLoop server cacheRef warmRef tickRef runBuild
