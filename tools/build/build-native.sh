@@ -23,7 +23,11 @@ WORK="${PYPURS_NATIVE_WORK:-/tmp/pypurs-rust-native-build}"
 OUT_BIN="${PYPURS_NATIVE_OUTPUT:-$ROOT/bin/pypurs-native}"
 if [[ -z "${PYPURS_NATIVE_LTO:-}" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    LTO_MODE="off"
+    if [[ -x "$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld64.lld" ]]; then
+      LTO_MODE="thin"
+    else
+      LTO_MODE="off"
+    fi
   else
     LTO_MODE="thin"
   fi
@@ -181,7 +185,24 @@ else
   BUILT_BIN="$CARGO_TARGET_ROOT/$BUILT_SUBDIR/purust_output"
 fi
 
-CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" cargo "${CARGO_ARGS[@]}"
+EXTRA_RUSTFLAGS=""
+if [[ "$(uname -s)" == "Darwin" && "$LTO_MODE" != "off" && -z "$TARGET" ]]; then
+  GCC_LD_DIR="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld"
+  if [[ -x "$GCC_LD_DIR/ld64.lld" ]]; then
+    TARGET="aarch64-apple-darwin"
+    CARGO_ARGS+=(--target "$TARGET")
+    BUILT_BIN="$CARGO_TARGET_ROOT/$TARGET/$BUILT_SUBDIR/purust_output"
+    EXTRA_RUSTFLAGS="-C link-arg=-B$GCC_LD_DIR -C link-arg=-fuse-ld=lld"
+  fi
+fi
+
+if [[ -n "$EXTRA_RUSTFLAGS" && "$TARGET" == "aarch64-apple-darwin" ]]; then
+  CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$EXTRA_RUSTFLAGS" cargo "${CARGO_ARGS[@]}"
+elif [[ -n "$EXTRA_RUSTFLAGS" ]]; then
+  CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" RUSTFLAGS="$EXTRA_RUSTFLAGS" cargo "${CARGO_ARGS[@]}"
+else
+  CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" cargo "${CARGO_ARGS[@]}"
+fi
 cp "$BUILT_BIN" "$tmp_bin"
 if [[ -z "$PROFILE_FLAG" ]] && command -v strip >/dev/null 2>&1; then
   strip "$tmp_bin" || true
