@@ -215,14 +215,17 @@ executeFreshBuild
   -> Maybe CachedWorkspace
   -> Effect Ffi.CaptureResult
 executeFreshBuild cacheRef warmRef tickRef runBuild cwd absOut outScopeKey bKey options mbPrev = do
+  let manifestPath = joinPath (joinPath absOut ".mu-cache") "manifest.txt"
+  manifestExists <- Host.fileExists manifestPath
   canReusePaths <- case mbPrev of
-    Just prev | not options.forceBuild && not (Array.null prev.structPaths) -> do
-      curStruct <- HostFs.statFilesPar prev.structPaths
-      pure (statsMatch prev.structStats curStruct)
+    Just prev
+      | manifestExists && not options.forceBuild && not (Array.null prev.structPaths) -> do
+          curStruct <- HostFs.statFilesPar prev.structPaths
+          pure (statsMatch prev.structStats curStruct)
     _ -> pure false
   Ref.modify_ (evictOutScope outScopeKey) cacheRef
   warmMap <- Ref.read warmRef
-  reqWarmRef <- initWarmRef warmMap absOut outScopeKey options mbPrev canReusePaths
+  reqWarmRef <- initWarmRef warmMap absOut outScopeKey options manifestExists mbPrev canReusePaths
   captured <- Ffi.runCapturedInDirImpl cwd (\_ -> runBuild reqWarmRef options)
   when (captured.exitCode == 0 && not options.noCache && not options.fromCoreFn) $
     recordSuccessfulBuild cacheRef warmRef tickRef cwd absOut outScopeKey bKey options mbPrev
@@ -236,25 +239,33 @@ initWarmRef
   -> String
   -> String
   -> Options
+  -> Boolean
   -> Maybe CachedWorkspace
   -> Boolean
   -> Effect (Maybe WarmBackendRef)
-initWarmRef warmMap absOut outScopeKey options mbPrev canReusePaths =
+initWarmRef warmMap absOut outScopeKey options manifestExists mbPrev canReusePaths =
   if options.noCache || options.fromCoreFn then pure Nothing
   else do
+    let resetWarm = options.forceBuild || not manifestExists
     hasMetaIdx <- Host.fileExists (joinPath (joinPath absOut ".pypurs-cache") "meta-index-v1.bin")
     hasStubs <- Host.fileExists (joinPath (joinPath absOut ".mu-cache") StubCache.stubCacheFileName)
     let
       mbEntry = Map.lookup outScopeKey warmMap
-      initWarm = case mbEntry of
-        Just e -> e.cache
-        Nothing -> emptyWarmMuCache
-      initStubs = case mbEntry of
-        Just e | hasStubs -> e.stubs
-        _ -> Map.empty
-      initMetas = case mbEntry of
-        Just e | hasMetaIdx -> e.metas
-        _ -> Map.empty
+      initWarm =
+        if resetWarm then emptyWarmMuCache
+        else case mbEntry of
+          Just e -> e.cache
+          Nothing -> emptyWarmMuCache
+      initStubs =
+        if resetWarm then Map.empty
+        else case mbEntry of
+          Just e | hasStubs -> e.stubs
+          _ -> Map.empty
+      initMetas =
+        if resetWarm then Map.empty
+        else case mbEntry of
+          Just e | hasMetaIdx -> e.metas
+          _ -> Map.empty
       initProj = case mbPrev of
         Just prev | canReusePaths -> prev.cachedProject
         _ -> Nothing
@@ -291,7 +302,7 @@ recordSuccessfulBuild
   reqWarmRef
   captured = do
   tick <- Ref.modify (_ + 1) tickRef
-  newProj <- case reqWarmRef of
+  warmOut <- case reqWarmRef of
     Just r -> do
       ws <- Ref.read r.mu
       nextStubs <- Ref.read r.stubs
@@ -304,21 +315,21 @@ recordSuccessfulBuild
             )
             warmRef
         Nothing -> pure unit
-      pure ws.project
-    Nothing -> pure Nothing
-  mbSnapshot <- case mbPrev of
-    Just prev | canReusePaths -> do
+      pure { proj: ws.project, modKeys: map (map _.modKey <<< _.manifestEntries) ws.muCache }
+    Nothing -> pure { proj: Nothing, modKeys: Nothing }
+  mbSnapshot <- case mbPrev, warmOut.modKeys of
+    Just prev, Just newKeys | canReusePaths && newKeys == prev.modKeys -> do
       newStats <- HostFs.statFilesPar prev.watchedPaths
       pure $ Just
         ( prev
             { watchedStats = newStats
-            , cachedProject = newProj
+            , cachedProject = warmOut.proj
             , cachedStdout = captured.stdout
             , cachedStderr = stripTimingFooter captured.stderr
             , lastUsed = tick
             }
         )
-    _ -> snapshotWorkspace cwd absOut options newProj tick captured
+    _, _ -> snapshotWorkspace cwd absOut options warmOut.proj tick captured
   case mbSnapshot of
     Just entry ->
       Ref.modify_ (enforceLruCap maxCachedWorkspaces <<< Map.insert bKey entry) cacheRef

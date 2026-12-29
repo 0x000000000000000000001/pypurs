@@ -48,6 +48,7 @@ maxCachedWorkspaces = 4
 
 type CachedWorkspace =
   { outScopeKey :: String
+  , modKeys :: Array String
   , structPaths :: Array String
   , structStats :: Array StatItem
   , watchedPaths :: Array String
@@ -107,8 +108,8 @@ buildSnapshot cwd absOut manifestPath options mbProj tick captured entries = do
       if useSpago then [ resolveAgainst cwd "spago.yaml", resolveAgainst cwd "spago.lock" ]
       else []
     pursPaths = map (\e -> resolveAgainst cwd e.sourcePath) entries
-    localDirs = dedupPreserve $
-      Array.mapMaybe (\p -> if isSpagoCachePath p then Nothing else parentDirOf p) pursPaths
+    localDirs = collectLocalWatchPaths cwd useSpago options.spagoTest options.sources mbProj
+      pursPaths
     compCandidates = Array.mapMaybe pursToPyPath pursPaths
   compStats <-
     if Array.null compCandidates then pure []
@@ -120,14 +121,16 @@ buildSnapshot cwd absOut manifestPath options mbProj tick captured entries = do
     if Array.null ffiDirPaths then pure []
     else Host.expandGlobs (map (\d -> joinPath d "**/*.py") ffiDirPaths)
   let
+    ffiSubDirs = Array.concatMap (\d -> Array.concatMap (ancestorDirs d) ffiPyPaths) ffiDirPaths
     outVerify = outputVerifyPaths absOut manifestPath options entries
     structPaths = dedupPreserve
-      (manifestFiles <> localDirs <> ffiDirPaths <> existingCompPy <> ffiPyPaths)
+      (manifestFiles <> localDirs <> ffiDirPaths <> ffiSubDirs <> existingCompPy <> ffiPyPaths)
     watchedPaths = dedupPreserve (structPaths <> pursPaths <> outVerify)
   watchedStats <- HostFs.statFilesPar watchedPaths
   let structStats = Array.take (Array.length structPaths) watchedStats
   pure $ Just
     { outScopeKey: cwd <> "\x00" <> absOut
+    , modKeys: map _.modKey entries
     , structPaths
     , structStats
     , watchedPaths
@@ -251,6 +254,94 @@ parentDirOf p = case String.lastIndexOf (Pattern "/") p of
   Nothing -> Nothing
   Just idx | idx <= 0 -> Nothing
   Just idx -> Just (SCU.take idx p)
+
+isUnderRoot :: String -> String -> Boolean
+isUnderRoot root path =
+  let
+    prefix = if SCU.takeRight 1 root == "/" then root else root <> "/"
+  in
+    SCU.take (SCU.length prefix) path == prefix
+
+ancestorDirs :: String -> String -> Array String
+ancestorDirs root path =
+  if isUnderRoot root path then go path []
+  else case parentDirOf path of
+    Nothing -> []
+    Just par -> [ par ]
+  where
+  go cur acc = case parentDirOf cur of
+    Nothing -> acc
+    Just par ->
+      if par == root then
+        if Array.null acc then [ par ] else acc
+      else if isUnderRoot root par then
+        go par (Array.snoc acc par)
+      else
+        Array.snoc acc par
+
+globStaticRoot :: String -> String -> Maybe String
+globStaticRoot cwd pat =
+  let
+    cut = foldl minMaybe Nothing
+      [ String.indexOf (Pattern "*") pat
+      , String.indexOf (Pattern "?") pat
+      , String.indexOf (Pattern "[") pat
+      ]
+  in
+    case cut of
+      Nothing -> parentDirOf (resolveAgainst cwd pat)
+      Just i ->
+        let
+          prefix = trimSlash (SCU.take i pat)
+        in
+          if prefix == "" then Just cwd else Just (resolveAgainst cwd prefix)
+  where
+  minMaybe Nothing x = x
+  minMaybe x Nothing = x
+  minMaybe (Just a) (Just b) = Just (min a b)
+
+  trimSlash s =
+    if SCU.length s > 1 && SCU.takeRight 1 s == "/" then trimSlash (SCU.dropRight 1 s)
+    else s
+
+collectLocalWatchPaths
+  :: String
+  -> Boolean
+  -> Boolean
+  -> Array String
+  -> Maybe SpagoProject
+  -> Array String
+  -> Array String
+collectLocalWatchPaths cwd useSpago spagoTest sources mbProj pursPaths =
+  let
+    globRoots = Array.mapMaybe (globStaticRoot cwd) sources
+    pkgLocalDirs = case mbProj of
+      Nothing -> []
+      Just proj ->
+        Array.mapMaybe
+          (\d -> if isSpagoCachePath d then Nothing else Just (resolveAgainst cwd d))
+          proj.packageDirs
+    pkgWatch = Array.concatMap
+      ( \d ->
+          [ joinPath d "spago.yaml", joinPath d "src" ]
+            <> (if spagoTest then [ joinPath d "test" ] else [])
+            <> (if d == cwd then [] else ancestorDirs cwd d)
+      )
+      pkgLocalDirs
+    defaultRoots =
+      (if useSpago then [ resolveAgainst cwd "src" ] else [])
+        <> (if spagoTest then [ resolveAgainst cwd "test" ] else [])
+    localRoots = dedupPreserve (globRoots <> pkgLocalDirs)
+    pursDirs = Array.concatMap
+      ( \p ->
+          if isSpagoCachePath p then []
+          else
+            ancestorDirs cwd p
+              <> Array.concatMap (\r -> if isUnderRoot r p then ancestorDirs r p else []) localRoots
+      )
+      pursPaths
+  in
+    dedupPreserve (pursDirs <> defaultRoots <> globRoots <> pkgWatch)
 
 isSpagoCachePath :: String -> Boolean
 isSpagoCachePath p =

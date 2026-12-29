@@ -111,6 +111,8 @@ validateOptions parsed = do
     Left "--dev and --release are mutually exclusive"
   when (parsed.daemon && parsed.noDaemon) $
     Left "--daemon and --no-daemon are mutually exclusive"
+  when (parsed.daemon && parsed.watch) $
+    Left "--daemon and --watch are mutually exclusive"
   when (parsed.verbose && parsed.quiet) $
     Left "--verbose and --quiet are mutually exclusive"
   when (parsed.rewriteLimit <= 0) $

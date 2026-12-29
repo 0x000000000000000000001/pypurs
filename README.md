@@ -20,6 +20,10 @@
   <strong>Zero Node.js · Zero <a href="https://github.com/purescript/purescript"><code>purs</code></a> · Just Python 3.12+</strong>
 </p>
 
+<p align="center">
+  <strong><a href="https://0x000000000000000000001.github.io/purescript.github.io/playground/?target=python">Try <code>pypurs</code> in the interactive browser Playground &rarr;</a></strong>
+</p>
+
 ---
 
 `pypurs` is an **autonomous native binary** (compiled to Rust by [purust](https://github.com/0x000000000000000000001/purust)) embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
@@ -33,7 +37,7 @@ Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
 ## Try it and delete it (no global install)
 
-Install in a temporary folder without touching `~/.local/bin` or your `PATH`:
+Just want to inspect the generated Python first? [Try `pypurs` live in your browser](https://0x000000000000000000001.github.io/purescript.github.io/playground/?target=python) (zero install, runs locally in a Web Worker). Or install in a temporary folder without touching `~/.local/bin` or your `PATH`:
 
 ```bash
 mkdir -p /tmp/pypurs-try && cd /tmp/pypurs-try
@@ -77,12 +81,14 @@ pypurs --main Main && python3 output/Main/main.py
 Or in an existing [Spago](https://github.com/purescript/spago) project:
 
 ```bash
-spago fetch                                                         # Once, to populate .spago/ and spago.lock
-pypurs --main Main && python3 output/Main/main.py                   # Release build (default)
-pypurs --daemon --dev --main Main                                   # Opt-in persistent daemon (4-5 ms no-op, 36-43 ms 1-file)
-pypurs --dev --watch --main Main                                    # Fast incremental watch loop
-pypurs --main Main --bundle-only && python3 output/Main/main.bundle.py  # Single-file bundle
+spago fetch                                                            # Once, to populate .spago/ and spago.lock
+pypurs --main Main && python3 output/Main/main.py                      # Optimized release build (default)
+pypurs --dev --daemon --main Main                                      # Fast dev build + opt-in background daemon (warm caches across runs)
+pypurs --dev --watch --main Main                                       # Fast dev build + foreground watcher (auto-rebuilds on save)
+pypurs --main Main --bundle-only && python3 output/Main/main.bundle.py # Single-file bundle
 ```
+
+> **Note on `--dev`:** `--dev` trades runtime speed for fast compilation (skipping PBO, TAST, and Python optimization passes), so **slower runtime performance is expected**. Omit `--dev` (release is the default) for production and runtime benchmarks.
 
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
 
@@ -133,7 +139,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 
 ### Runtime
 
-**3.18x faster** than hand-written FP-style Python FFI (`1504.66 ms` vs `4786.13 ms` across all 151 Stable benchmarks), and within `1.14x` of hand-written imperative Python FFI (`1318.83 ms`), while beating imperative Python FFI across the 150 in-process benchmarks (`808.68 ms` vs `896.93 ms`).
+**3.18x faster** than hand-written FP-style Python FFI (`1504.66 ms` vs `4786.13 ms` across all 151 Stable benchmarks), and within `1.14x` of hand-written imperative Python FFI (`1318.83 ms`), while beating imperative Python FFI across the 150 in-process benchmarks (`808.68 ms` vs `896.93 ms`). Measured in default release mode (`--dev` skips optimization passes for fast iteration, so slower runtime is expected there).
 
 ![Runtime comparison on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) across 151 Stable tests (lower is better)](docs/assets/bench-runtime.svg?v=9fc857a4)
 
@@ -158,28 +164,6 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 ![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), Python (pypurs), and JS (iris, purs) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=a40f3291)
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust vs Python vs Multi-tier (`octopurs`)](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-vs-python-vs-multi-tier-octopurs-end-to-end-compilation-2711-modules-testmain)<br>Related table: [10 projects cold (JS host vs Rust native)](https://github.com/0x000000000000000000001/polypurs#-to-python)</sub>
-
-### Persistent build daemon (`--daemon`, opt-in)
-
-For instant inner loops (editor save hooks, test runners, and repeated CLI calls), `pypurs` includes a strictly opt-in persistent Unix-socket build daemon. It keeps the resolved Spago workspace, `WarmMuCache` interfaces, binary `CacheIndex`, and module stubs warm in RAM (capped at 4 workspaces LRU, auto-exiting after 30 minutes of inactivity via `PYPURS_DAEMON_IDLE_SECS`), with **byte-for-byte identical output** to cold CLI builds and transparent local fallback when Unix sockets are unavailable:
-
-```bash
-pypurs --daemon --dev --main Main       # Auto-starts the daemon on first call
-export PYPURS_DAEMON=1                  # Opt in automatically (ignored when CI=true or --no-daemon)
-pypurs daemon status                    # Inspect PID, uptime, requests, and cached workspaces
-pypurs daemon stop                      # Stop the daemon and remove its socket
-```
-
-Measured on Apple M4 Pro (`pypurs-native`, median of 7 no-op / 5 single-file edit runs, warm-disk CLI vs `--daemon`):
-
-| Project | Mode | No-op (CLI -> `--daemon`) | 1-file literal edit | 1-file structural edit |
-| --- | --- | --- | --- | --- |
-| `examples/task-list-api` (162 modules) | `--dev` | `27.7 ms` -> **`4.9 ms`** (`5.6x`) | `49.6 ms` -> **`38.6 ms`** | `47.1 ms` -> **`36.3 ms`** |
-| `examples/task-list-api` (162 modules) | `--release` | `23.9 ms` -> **`3.7 ms`** (`6.4x`) | `52.3 ms` -> **`42.6 ms`** | `52.8 ms` -> **`43.0 ms`** |
-| [`b8x`](https://github.com/0x000000000000000000001/b8x.pub) (2,711 workspace / 1,287 reachable) | `--dev` | `81.7 ms` -> **`5.5 ms`** (`14.8x`) | `127.4 ms` -> **`101.4 ms`** | `127.2 ms` -> **`100.5 ms`** |
-| [`b8x`](https://github.com/0x000000000000000000001/b8x.pub) (2,711 workspace / 1,287 reachable) | `--release` | `84.3 ms` -> **`5.6 ms`** (`14.9x`) | `146.3 ms` -> **`130.2 ms`** | `147.0 ms` -> **`128.6 ms`** |
-
-See [CLI reference](docs/cli.md) for `--socket`, `--no-daemon`, and daemon environment variables.
 
 ## Using PureScript libraries (`pypurs-*`)
 
@@ -290,7 +274,7 @@ Your `.py` and `.js` files can live side by side next to the exact same `.purs` 
 | Call Python / AI / ML libraries from PureScript | [Python FFI guide](docs/ffi-idiomatic.md) · [Runtime ABI](docs/ffi-contract.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [uv Packages](examples/uv-packages-ffi/README.md) · [AI/ML NumPy & PyTorch](examples/ai-ml-numpy-torch/README.md) · [Task list API](examples/task-list-api/README.md) ([all](examples/README.md)) |
 | Deploy to production Python | [Deployment models](docs/deployment.md) (`--bundle-only`, modular, Docker + `uv`, `asyncio`) |
-| Look up CLI flags, `--watch`, `--bundle`, or Nix | [CLI reference](docs/cli.md) · [Nix guide](docs/nix.md) |
+| Look up CLI flags, `--daemon`, `--watch`, `--bundle`, or Nix | [CLI reference](docs/cli.md) · [Nix guide](docs/nix.md) |
 | Check limitations or diagnose an error | [Limitations](docs/limitations.md) · [Troubleshooting](docs/troubleshooting.md) |
 | Understand quality, releases, or compiler internals | [Quality record](docs/quality.md) · [Architecture](docs/architecture.md) · [All docs](docs/index.md) |
 
@@ -299,12 +283,12 @@ Your `.py` and `.js` files can live side by side next to the exact same `.purs` 
 `pypurs` does not replace your editor's LSP. Keep using [`purescript-language-server`](https://github.com/nwolverson/purescript-language-server) (`purs ide`) or `purescript-analyzer` (`iris`) in VS Code, Cursor, Neovim, Emacs, Helix, or Zed.
 
 - **Python-only FFI projects (no `.js` files):** set `"purescript.codegenTargets": ["corefn"]` in your editor's LSP settings (for example `.vscode/settings.json`). This stops `purs ide` from requiring `.js` FFI modules; `pypurs` ignores upstream non-TAST `corefn.json` files automatically so both tools coexist cleanly in `output/` (or pass `--output <dir>` to isolate generated Python and caches).
-- **Build loop while editing:** run `pypurs --dev --watch --main Main` in a terminal, or wire `pypurs --daemon` directly as your LSP build command (`pypurs` emits `purs`-compatible `--json-errors` diagnostics):
+- **Build loop while editing:** run `pypurs --dev --watch --main Main` in a terminal, use the opt-in persistent daemon (`--daemon` or `PYPURS_DAEMON=1`, auto-stops after 30 min idle, ignored in CI; manage with `pypurs daemon status|stop`, see [CLI reference](docs/cli.md)), or wire `pypurs` directly as your LSP build command (`pypurs` emits `purs`-compatible `--json-errors` diagnostics):
 
 ```json
 {
   "purescript.codegenTargets": ["corefn"],
-  "purescript.buildCommand": "pypurs --daemon --dev --json-errors --main Main"
+  "purescript.buildCommand": "pypurs --dev --daemon --json-errors --main Main"
 }
 ```
 

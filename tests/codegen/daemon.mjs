@@ -184,6 +184,28 @@ test('JS host falls back transparently on --daemon and rejects daemon subcommand
     });
     assert.notEqual(stRes.status, 0, 'JS host daemon status must exit non-zero');
     assert.match(stRes.stderr, /pypurs-native/);
+
+    const noDaemonConflict = spawnSync(
+      process.execPath,
+      [PYPURS_JS, '--daemon', '--no-daemon', '--main', 'Main'],
+      { cwd: work, encoding: 'utf8' },
+    );
+    assert.notEqual(noDaemonConflict.status, 0);
+    assert.match(noDaemonConflict.stderr, /--daemon and --no-daemon are mutually exclusive/);
+
+    const watchConflict = spawnSync(
+      process.execPath,
+      [PYPURS_JS, '--daemon', '--watch', '--main', 'Main'],
+      { cwd: work, encoding: 'utf8' },
+    );
+    assert.notEqual(watchConflict.status, 0);
+    assert.match(watchConflict.stderr, /--daemon and --watch are mutually exclusive/);
+
+    if (existsSync(PYPURS_BIN)) {
+      const nativeWatchConflict = runBin(['--daemon', '--watch', '--main', 'Main'], work);
+      assert.notEqual(nativeWatchConflict.status, 0);
+      assert.match(nativeWatchConflict.stderr, /--daemon and --watch are mutually exclusive/);
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -849,6 +871,176 @@ test(
     } finally {
       runBin(['daemon', 'stop', '--socket', sock], work);
       runBin(['daemon', 'stop', '--socket', autoSock], work);
+      rmSync(work, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'pypurs daemon invalidates nested new dirs, newly imported pruned modules, and wiped output',
+  { skip: !existsSync(PYPURS_BIN) },
+  () => {
+    const work = mkdtempSync(join(tmpdir(), 'pypurs-daemon-inval-'));
+    const sock = join(work, 'inval.sock');
+    try {
+      const preludeDir = join(LIB_ROOT, 'pypurs-prelude', 'src');
+      const effectDir = join(LIB_ROOT, 'pypurs-effect', 'src');
+      const consoleDir = join(LIB_ROOT, 'pypurs-console', 'src');
+      assert.ok(existsSync(preludeDir) && existsSync(effectDir) && existsSync(consoleDir));
+      const srcFlags = [
+        join(preludeDir, '**/*.purs'),
+        join(effectDir, '**/*.purs'),
+        join(consoleDir, '**/*.purs'),
+        'src/**/*.purs',
+      ].flatMap((g) => ['--sources', g]);
+
+      mkdirSync(join(work, 'src', 'App'), { recursive: true });
+      writeSource(
+        join(work, 'src', 'App', 'Main.purs'),
+        [
+          'module App.Main (main) where',
+          'import Prelude',
+          'import Effect (Effect)',
+          'import Effect.Console (log)',
+          'main :: Effect Unit',
+          'main = log "base"',
+          '',
+        ].join('\n'),
+      );
+      writeSource(
+        join(work, 'src', 'App', 'Dormant.purs'),
+        ['module App.Dormant (label) where', 'label :: String', 'label = "dormant-v1"', ''].join(
+          '\n',
+        ),
+      );
+
+      const dOut = join(work, 'out-daemon');
+      const cOut = join(work, 'out-cold');
+      const baseFlags = [
+        '--daemon',
+        '--socket',
+        sock,
+        '--dev',
+        '--main',
+        'App.Main',
+        '--output',
+        dOut,
+        '-q',
+        ...srcFlags,
+      ];
+      const coldFlags = [
+        '--dev',
+        '--no-cache',
+        '--main',
+        'App.Main',
+        '--output',
+        cOut,
+        '-q',
+        ...srcFlags,
+      ];
+
+      const b0 = runBin(baseFlags, work);
+      assert.equal(b0.status, 0, b0.stderr);
+      assert.equal(
+        execFileSync(PYTHON, ['-B', join(dOut, 'App.Main', 'main.py')], { encoding: 'utf8' }),
+        'base\n',
+      );
+
+      // 1. Import an already-existing pruned dormant module, then edit it.
+      writeSource(
+        join(work, 'src', 'App', 'Main.purs'),
+        [
+          'module App.Main (main) where',
+          'import Prelude',
+          'import Effect (Effect)',
+          'import Effect.Console (log)',
+          'import App.Dormant (label)',
+          'main :: Effect Unit',
+          'main = log label',
+          '',
+        ].join('\n'),
+        2,
+      );
+      const b1 = runBin(baseFlags, work);
+      assert.equal(b1.status, 0, b1.stderr);
+      assert.equal(
+        execFileSync(PYTHON, ['-B', join(dOut, 'App.Main', 'main.py')], { encoding: 'utf8' }),
+        'dormant-v1\n',
+      );
+
+      writeSource(
+        join(work, 'src', 'App', 'Dormant.purs'),
+        ['module App.Dormant (label) where', 'label :: String', 'label = "dormant-v2"', ''].join(
+          '\n',
+        ),
+        4,
+      );
+      const b2 = runBin(baseFlags, work);
+      assert.equal(b2.status, 0, b2.stderr);
+      assert.equal(
+        execFileSync(PYTHON, ['-B', join(dOut, 'App.Main', 'main.py')], { encoding: 'utf8' }),
+        'dormant-v2\n',
+      );
+
+      // 2. Create a brand-new sibling nested directory under src/ (no direct .purs in src/).
+      mkdirSync(join(work, 'src', 'Feature', 'Deep'), { recursive: true });
+      writeSource(
+        join(work, 'src', 'Feature', 'Deep', 'Helper.purs'),
+        ['module Feature.Deep.Helper (msg) where', 'msg :: String', 'msg = "nested-v1"', ''].join(
+          '\n',
+        ),
+        6,
+      );
+      writeSource(
+        join(work, 'src', 'App', 'Main.purs'),
+        [
+          'module App.Main (main) where',
+          'import Prelude',
+          'import Effect (Effect)',
+          'import Effect.Console (log)',
+          'import App.Dormant (label)',
+          'import Feature.Deep.Helper (msg)',
+          'main :: Effect Unit',
+          'main = log (label <> ":" <> msg)',
+          '',
+        ].join('\n'),
+        8,
+      );
+      const b3 = runBin(baseFlags, work);
+      assert.equal(b3.status, 0, b3.stderr);
+      assert.equal(
+        execFileSync(PYTHON, ['-B', join(dOut, 'App.Main', 'main.py')], { encoding: 'utf8' }),
+        'dormant-v2:nested-v1\n',
+      );
+
+      writeSource(
+        join(work, 'src', 'Feature', 'Deep', 'Helper.purs'),
+        ['module Feature.Deep.Helper (msg) where', 'msg :: String', 'msg = "nested-v2"', ''].join(
+          '\n',
+        ),
+        10,
+      );
+      const b4 = runBin(baseFlags, work);
+      assert.equal(b4.status, 0, b4.stderr);
+      assert.equal(
+        execFileSync(PYTHON, ['-B', join(dOut, 'App.Main', 'main.py')], { encoding: 'utf8' }),
+        'dormant-v2:nested-v2\n',
+      );
+
+      // 3. Wipe output/ and --force rebuild while daemon stays warm.
+      rmSync(dOut, { recursive: true, force: true });
+      const bWiped = runBin(baseFlags, work);
+      assert.equal(bWiped.status, 0, bWiped.stderr);
+      rmSync(cOut, { recursive: true, force: true });
+      const cWiped = runBin(coldFlags, work);
+      assert.equal(cWiped.status, 0, cWiped.stderr);
+      assertOutputParity(dOut, cOut, 'wiped output rebuild');
+
+      const bForce = runBin(['--force', ...baseFlags], work);
+      assert.equal(bForce.status, 0, bForce.stderr);
+      assertOutputParity(dOut, cOut, 'forced warm daemon rebuild');
+    } finally {
+      runBin(['daemon', 'stop', '--socket', sock], work);
       rmSync(work, { recursive: true, force: true });
     }
   },

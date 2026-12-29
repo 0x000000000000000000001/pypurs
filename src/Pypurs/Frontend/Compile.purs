@@ -207,9 +207,7 @@ compileWithFastScope config paths muOpts = case config.cachedProject of
     muRes <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
     case muRes of
       Right res -> pure { proj, muRes: Right res, usedFast: true }
-      Left errs
-        | Array.any (\d -> d.code == "ModuleNotFound") errs -> compileFull
-        | otherwise -> pure { proj, muRes: Left errs, usedFast: true }
+      Left _ -> compileFull
   _ -> do
     fastHit <-
       if
