@@ -10,7 +10,7 @@ import Data.Foldable (foldl, for_)
 import Data.List (List)
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -31,6 +31,7 @@ import Main.Options (Options)
 import Main.Options as Options
 import Main.Selection as Selection
 import Main.Watch as Watch
+import Pypurs.Analysis.PurlogDemand (applyDemand, formatDemandStats)
 import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CoreFnInputs (LoadedInputs, loadCoreFnInputs)
 import Pypurs.Build.Daemon as DaemonFfi
@@ -49,7 +50,7 @@ import Pypurs.Frontend.Compile
   )
 import Pypurs.Frontend.MuHost as Host
 import Pypurs.Frontend.MuHost.Dag as MuDag
-import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..), ModuleName)
 import PureScript.Backend.Optimizer.CoreFn.Sort (sortModules)
 import PureScript.Backend.Optimizer.Directives (parseDirectiveFile)
 import PureScript.Backend.Optimizer.Directives.Defaults (defaultDirectives)
@@ -68,6 +69,7 @@ type Toolchain =
 foreign import cliArgs :: Effect (Array String)
 foreign import exitFailure :: Effect Unit
 foreign import exitSuccess :: Effect Unit
+foreign import noPurlogEnv :: Effect Boolean
 
 main :: Effect Unit
 main = run
@@ -162,8 +164,11 @@ runBuildForDaemon mbWarmRef options = do
 compile :: Maybe WarmBackendRef -> Profile.Profile -> Options -> Aff Unit
 compile mbWarmRef profile options = do
   defaultJ <- liftEffect Parallel.defaultJobs
-  let jobs = max 1 (fromMaybe defaultJ options.jobs)
-  loaded <- loadInputs mbWarmRef profile jobs options
+  noPurlog <- liftEffect noPurlogEnv
+  let
+    jobs = max 1 (fromMaybe defaultJ options.jobs)
+    usePurlog = not options.devMode && isJust options.mainModule && not noPurlog
+  loaded <- loadInputs mbWarmRef profile jobs usePurlog options
   let allModulesArr = Array.fromFoldable loaded.modules
   targetMains <- case Selection.selectTargetMains options.mainModule allModulesArr of
     Left err -> throwError (error err)
@@ -177,12 +182,43 @@ compile mbWarmRef profile options = do
       Right m -> pure m
   let
     selectedModules = Selection.selectModules targetMains loaded.modules
-    selectedArr = Array.fromFoldable selectedModules
+    purlogActive = usePurlog && Array.length targetMains == 1
+  applied <- liftEffect $ Profile.measurePure profile "purlog.demand" "" \_ ->
+    applyDemand purlogActive options.mainModule selectedModules foreignMap loaded.digests
+  when (applied.demand.enabled && (options.verbose || options.profileBuild))
+    $ liftEffect
+    $ Console.error (formatDemandStats applied.demand)
+  let
+    activeArr = Array.fromFoldable applied.modules
     directives = loadDefaultDirectives
     directivesHash = Bin.sha256Utf8 defaultDirectives
-    pureFfiRules = extractPureFfiRules foreignMap
+    pureFfiRules = extractPureFfiRules applied.foreignMap
     pureFfiHash = hashPureFfiRules pureFfiRules
-  ffiWarnings <- liftEffect $ FfiDiag.checkForeignModules foreignMap selectedArr
+  reportFfiDiagnostics options applied.foreignMap activeArr
+  warmMetas <- liftEffect $ maybe (pure Map.empty) (Ref.read <<< _.metas) mbWarmRef
+  let onWarmMetas nextMetas = for_ mbWarmRef \w -> Ref.write nextMetas w.metas
+  Generate.generate
+    { profile
+    , options
+    , jobs
+    , directives
+    , directivesHash
+    , foreignMap: applied.foreignMap
+    , pureFfiRules
+    , pureFfiHash
+    , digests: applied.digests
+    , cacheable: loaded.cacheable
+    , targetMains
+    , prepareFresh: loaded.prepareFresh
+    , materializeAll: loaded.materializeAll
+    , modules: applied.modules
+    , warmMetas
+    , onWarmMetas
+    }
+
+reportFfiDiagnostics :: Options -> Map.Map ModuleName String -> Array (Module Ann) -> Aff Unit
+reportFfiDiagnostics options foreignMap activeArr = do
+  ffiWarnings <- liftEffect $ FfiDiag.checkForeignModules foreignMap activeArr
   projCensor <- liftEffect $ FfiDiag.readProjectCensorCodes "."
   FfiDiag.reportWarnings
     { quiet: options.quiet
@@ -190,29 +226,6 @@ compile mbWarmRef profile options = do
     , censorCodes: options.censorCodes <> projCensor
     }
     ffiWarnings
-  warmMetas <- liftEffect case mbWarmRef of
-    Nothing -> pure Map.empty
-    Just w -> Ref.read w.metas
-  let
-    onWarmMetas nextMetas = for_ mbWarmRef \w -> Ref.write nextMetas w.metas
-  Generate.generate
-    { profile
-    , options
-    , jobs
-    , directives
-    , directivesHash
-    , foreignMap
-    , pureFfiRules
-    , pureFfiHash
-    , digests: loaded.digests
-    , cacheable: loaded.cacheable
-    , targetMains
-    , prepareFresh: loaded.prepareFresh
-    , materializeAll: loaded.materializeAll
-    , modules: selectedModules
-    , warmMetas
-    , onWarmMetas
-    }
 
 loadDefaultDirectives :: InlineDirectiveMap
 loadDefaultDirectives = (parseDirectiveFile defaultDirectives).directives
@@ -226,10 +239,11 @@ useMuFrontend options =
     if not hasYaml then pure false
     else not <$> Host.hasCorefnOutput options.outputDir
 
-loadInputs :: Maybe WarmBackendRef -> Profile.Profile -> Int -> Options -> Aff LoadedInputs
-loadInputs mbWarmRef profile jobs options = do
+loadInputs
+  :: Maybe WarmBackendRef -> Profile.Profile -> Int -> Boolean -> Options -> Aff LoadedInputs
+loadInputs mbWarmRef profile jobs usePurlog options = do
   useMu <- liftEffect (useMuFrontend options)
-  if useMu then loadMuInputs mbWarmRef options
+  if useMu then loadMuInputs mbWarmRef usePurlog options
   else do
     when (not options.fromCoreFn && not options.explicitOutputDir) do
       hasOut <- liftEffect (Host.fileExists options.outputDir)
@@ -243,14 +257,14 @@ loadInputs mbWarmRef profile jobs options = do
       "load TAST + sort"
       \_ -> loadCoreFnInputs profile jobs options.outputDir
 
-loadMuInputs :: Maybe WarmBackendRef -> Options -> Aff LoadedInputs
-loadMuInputs mbWarmRef options = do
+loadMuInputs :: Maybe WarmBackendRef -> Boolean -> Options -> Aff LoadedInputs
+loadMuInputs mbWarmRef usePurlog options = do
   warmState <- liftEffect case mbWarmRef of
     Nothing -> pure { muCache: Nothing, project: Nothing }
     Just w -> Ref.read w.mu
   let
     detailed = options.verbose || options.profileBuild
-    lazyEligible = not options.noCache && not options.emitTcorefn
+    lazyEligible = not options.noCache && not options.emitTcorefn && not usePurlog
     frontendCfg =
       { workspaceDir: "."
       , spagoMode: options.spagoMode || Array.null options.sources

@@ -5,3 +5,8 @@ export const exitFailure = () => {
 };
 
 export const exitSuccess = () => {};
+
+export const noPurlogEnv = () => {
+  const v = (process.env.PYPURS_NO_PURLOG || '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+};

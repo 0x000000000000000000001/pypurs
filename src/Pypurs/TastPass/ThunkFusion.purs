@@ -334,12 +334,12 @@ fuseModule mod builders =
     Tuple groupChunks selected = runState
       (traverse stepGroup mod.bindings)
       { fuel: Budget.stateFuel, workers: Set.empty, guards: Set.empty }
+    renamedWorkers = Set.map renamed selected.workers
   in
-    if Set.isEmpty selected.workers then unchanged mod
+    if Set.isEmpty renamedWorkers then unchanged mod
     else
       { module_: mod { bindings = A.concat groupChunks }
-      , privateNames:
-          Set.union (Set.map renamed selected.workers) (Set.map guarded selected.guards)
+      , privateNames: Set.union renamedWorkers (Set.map guarded selected.guards)
       }
 
 mkWorkerGroup

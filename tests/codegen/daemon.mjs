@@ -770,7 +770,7 @@ test(
         { length: 24 },
         (_, k) => `fn${k} :: Int -> Int\nfn${k} x = (x + ${k + 1}) * ${k + 2} - x`,
       ).join('\n');
-      for (let i = 0; i < 65; i++) {
+      for (let i = 0; i < 100; i++) {
         writeSource(
           join(tipDir, 'src', `M${i}.purs`),
           `module M${i} where\nimport Prelude\n${fns}\nsumAll${i} :: Int -> Int\nsumAll${i} x = fn0 x + fn1 x + fn2 x + fn3 x + fn4 x + fn5 x\n`,

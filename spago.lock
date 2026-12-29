@@ -30,6 +30,7 @@
             "parallel",
             "partial",
             "prelude",
+            "purlog",
             "refs",
             "strings",
             "tuples"
@@ -694,6 +695,9 @@
       },
       "mu": {
         "path": "../../mu-pypurs"
+      },
+      "purlog": {
+        "path": "../../purlog"
       }
     }
   },
@@ -1561,6 +1565,22 @@
         "safe-coerce",
         "transformers",
         "tuples"
+      ]
+    },
+    "purlog": {
+      "type": "local",
+      "path": "../../purlog",
+      "dependencies": [
+        "arrays",
+        "foldable-traversable",
+        "integers",
+        "maybe",
+        "ordered-collections",
+        "partial",
+        "prelude",
+        "st",
+        "tuples",
+        "unsafe-coerce"
       ]
     },
     "record": {
