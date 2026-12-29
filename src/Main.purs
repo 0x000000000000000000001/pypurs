@@ -6,17 +6,11 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldl, for_)
+import Data.Foldable (for_)
 import Data.List (List)
-import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
-import Data.Newtype (unwrap)
-import Data.Set (Set)
-import Data.Set as Set
 import Data.String as String
-import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff, runAff_, throwError)
 import Effect.Class (liftEffect)
@@ -27,34 +21,27 @@ import Main.Daemon as Daemon
 import Main.Daemon.Snapshot (WarmBackendRef)
 import Main.Generate as Generate
 import Main.Init as Init
+import Main.Load (loadInputs)
 import Main.Options (Options)
 import Main.Options as Options
 import Main.Selection as Selection
 import Main.Watch as Watch
-import Pypurs.Analysis.PurlogDemand (applyDemand, formatDemandStats)
+import Pypurs.Analysis.PurlogDemand (applyDemand, formatDemandStats, pruneModuleWithDemand)
 import Pypurs.Build.CacheBin as Bin
-import Pypurs.Build.CoreFnInputs (LoadedInputs, loadCoreFnInputs)
+import Pypurs.Build.CoreFnInputs (LoadedInputs)
 import Pypurs.Build.Daemon as DaemonFfi
 import Pypurs.Build.FfiDiagnostics as FfiDiag
 import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.Parallel as Parallel
 import Pypurs.Build.Profile as Profile
-import Pypurs.Build.StubCache as StubCache
 import Pypurs.Foreign.PureFfi (extractPureFfiRules, hashPureFfiRules)
 import Pypurs.Foreign.PyFiles (resolveForeignPy)
-import Pypurs.Frontend.Compile
-  ( FrontendConfig
-  , LazyFrontendResult
-  , runMuFrontend
-  , runMuFrontendLazy
-  )
-import Pypurs.Frontend.MuHost as Host
 import Pypurs.Frontend.MuHost.Dag as MuDag
-import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..), ModuleName)
-import PureScript.Backend.Optimizer.CoreFn.Sort (sortModules)
+import PureScript.Backend.Optimizer.CoreFn (Ann, Module, ModuleName)
 import PureScript.Backend.Optimizer.Directives (parseDirectiveFile)
 import PureScript.Backend.Optimizer.Directives.Defaults (defaultDirectives)
 import PureScript.Backend.Optimizer.Semantics (InlineDirectiveMap)
+import Purlog.Demand (DemandResult)
 
 type Toolchain =
   { pypursVersion :: String
@@ -168,7 +155,7 @@ compile mbWarmRef profile options = do
   let
     jobs = max 1 (fromMaybe defaultJ options.jobs)
     usePurlog = not options.devMode && isJust options.mainModule && not noPurlog
-  loaded <- loadInputs mbWarmRef profile jobs usePurlog options
+  loaded <- loadInputs mbWarmRef profile jobs options
   let allModulesArr = Array.fromFoldable loaded.modules
   targetMains <- case Selection.selectTargetMains options.mainModule allModulesArr of
     Left err -> throwError (error err)
@@ -184,7 +171,8 @@ compile mbWarmRef profile options = do
     selectedModules = Selection.selectModules targetMains loaded.modules
     purlogActive = usePurlog && Array.length targetMains == 1
   applied <- liftEffect $ Profile.measurePure profile "purlog.demand" "" \_ ->
-    applyDemand purlogActive options.mainModule selectedModules foreignMap loaded.digests
+    applyDemand purlogActive options.mainModule selectedModules loaded.demandFacts foreignMap
+      loaded.digests
   when (applied.demand.enabled && (options.verbose || options.profileBuild))
     $ liftEffect
     $ Console.error (formatDemandStats applied.demand)
@@ -194,6 +182,7 @@ compile mbWarmRef profile options = do
     directivesHash = Bin.sha256Utf8 defaultDirectives
     pureFfiRules = extractPureFfiRules applied.foreignMap
     pureFfiHash = hashPureFfiRules pureFfiRules
+    hooks = wrapLazyHooks applied.demand loaded
   reportFfiDiagnostics options applied.foreignMap activeArr
   warmMetas <- liftEffect $ maybe (pure Map.empty) (Ref.read <<< _.metas) mbWarmRef
   let onWarmMetas nextMetas = for_ mbWarmRef \w -> Ref.write nextMetas w.metas
@@ -209,11 +198,27 @@ compile mbWarmRef profile options = do
     , digests: applied.digests
     , cacheable: loaded.cacheable
     , targetMains
-    , prepareFresh: loaded.prepareFresh
-    , materializeAll: loaded.materializeAll
+    , prepareFresh: hooks.prepareFresh
+    , materializeAll: hooks.materializeAll
     , modules: applied.modules
     , warmMetas
     , onWarmMetas
+    }
+
+wrapLazyHooks
+  :: DemandResult
+  -> LoadedInputs
+  -> { prepareFresh :: Module Ann -> Aff (Module Ann)
+     , materializeAll :: List (Module Ann) -> Aff (List (Module Ann))
+     }
+wrapLazyHooks demand loaded =
+  if demand.enabled then
+    { prepareFresh: \m -> pruneModuleWithDemand demand <$> loaded.prepareFresh m
+    , materializeAll: \ms -> map (pruneModuleWithDemand demand) <$> loaded.materializeAll ms
+    }
+  else
+    { prepareFresh: loaded.prepareFresh
+    , materializeAll: loaded.materializeAll
     }
 
 reportFfiDiagnostics :: Options -> Map.Map ModuleName String -> Array (Module Ann) -> Aff Unit
@@ -229,160 +234,3 @@ reportFfiDiagnostics options foreignMap activeArr = do
 
 loadDefaultDirectives :: InlineDirectiveMap
 loadDefaultDirectives = (parseDirectiveFile defaultDirectives).directives
-
-useMuFrontend :: Options -> Effect Boolean
-useMuFrontend options =
-  if options.spagoMode || not (Array.null options.sources) then pure true
-  else if options.fromCoreFn then pure false
-  else do
-    hasYaml <- Host.fileExists "spago.yaml"
-    if not hasYaml then pure false
-    else not <$> Host.hasCorefnOutput options.outputDir
-
-loadInputs
-  :: Maybe WarmBackendRef -> Profile.Profile -> Int -> Boolean -> Options -> Aff LoadedInputs
-loadInputs mbWarmRef profile jobs usePurlog options = do
-  useMu <- liftEffect (useMuFrontend options)
-  if useMu then loadMuInputs mbWarmRef usePurlog options
-  else do
-    when (not options.fromCoreFn && not options.explicitOutputDir) do
-      hasOut <- liftEffect (Host.fileExists options.outputDir)
-      when (not hasOut)
-        $ throwError
-        $ error
-            ( "no spago.yaml, --sources, or pre-generated " <> options.outputDir
-                <> "/ found in this directory. Run 'pypurs init <dir>' or 'pypurs --help'."
-            )
-    Metrics.measureDetailed options.quiet (options.verbose || options.profileBuild)
-      "load TAST + sort"
-      \_ -> loadCoreFnInputs profile jobs options.outputDir
-
-loadMuInputs :: Maybe WarmBackendRef -> Boolean -> Options -> Aff LoadedInputs
-loadMuInputs mbWarmRef usePurlog options = do
-  warmState <- liftEffect case mbWarmRef of
-    Nothing -> pure { muCache: Nothing, project: Nothing }
-    Just w -> Ref.read w.mu
-  let
-    detailed = options.verbose || options.profileBuild
-    lazyEligible = not options.noCache && not options.emitTcorefn && not usePurlog
-    frontendCfg =
-      { workspaceDir: "."
-      , spagoMode: options.spagoMode || Array.null options.sources
-      , spagoTest: options.spagoTest
-      , spagoPackage: options.spagoPackage
-      , sources: options.sources
-      , outputDir: options.outputDir
-      , emitTcorefn: options.emitTcorefn
-      , forceBuild: options.forceBuild
-      , noCache: options.noCache
-      , jsonErrors: options.jsonErrors
-      , censorCodes: options.censorCodes
-      , strictWarnings: options.strictWarnings
-      , mainModule: options.mainModule
-      , pruneToMain: isJust options.mainModule && not options.emitTcorefn
-      , quiet: options.quiet
-      , verbose: detailed
-      , warmCache: warmState.muCache
-      , cachedProject: warmState.project
-      }
-  Metrics.measureDetailed options.quiet detailed "mu frontend" \_ ->
-    if not lazyEligible then do
-      res <- runMuFrontend frontendCfg
-      liftEffect $ for_ mbWarmRef \w ->
-        Ref.write { muCache: res.warmCache, project: Just res.spagoProject } w.mu
-      let digests = Map.fromFoldable (map (\e -> Tuple e.name e.digest) res.moduleEntries)
-      pure
-        { modules: res.modules
-        , digests
-        , cacheable: true
-        , prepareFresh: pure
-        , materializeAll: pure
-        }
-    else loadMuInputsLazy mbWarmRef options frontendCfg
-
-loadMuInputsLazy :: Maybe WarmBackendRef -> Options -> FrontendConfig -> Aff LoadedInputs
-loadMuInputsLazy mbWarmRef options cfg = do
-  lazy <- runMuFrontendLazy cfg
-  liftEffect $ for_ mbWarmRef \w ->
-    Ref.write { muCache: lazy.warmCache, project: Just lazy.spagoProject } w.mu
-  let
-    stubsPath = options.outputDir <> "/.mu-cache/pypurs-stubs-v1.bin"
-    entryByName = Map.fromFoldable (map (\e -> Tuple e.name e) lazy.moduleEntries)
-  diskStubs <- liftEffect do
-    warmS <- case mbWarmRef of
-      Nothing -> pure Map.empty
-      Just w -> Ref.read w.stubs
-    if Map.isEmpty warmS then StubCache.loadStubs stubsPath else pure warmS
-  let
-    needEager = Array.filter
-      ( \k -> not (Map.member k lazy.compiledMap) &&
-          case Map.lookup k entryByName, Map.lookup k diskStubs of
-            Just e, Just s | s.digest == e.digest -> false
-            _, _ -> true
-      )
-      lazy.orderedKeys
-  eagerMat <- lazy.materializeKeys needEager
-  let
-    realMap = Map.union lazy.compiledMap eagerMat
-    updatedStubs = foldl
-      ( \acc (Tuple k mod) -> case Map.lookup k entryByName of
-          Just e -> Map.insert k (StubCache.extractStub e.digest mod) acc
-          Nothing -> acc
-      )
-      diskStubs
-      (Map.toUnfoldable realMap :: Array _)
-  liftEffect $ for_ mbWarmRef \w -> Ref.write updatedStubs w.stubs
-  when (not (Map.isEmpty realMap)) $ liftEffect $ StubCache.saveStubs stubsPath updatedStubs
-  let
-    built = Array.mapMaybe (buildOne realMap entryByName updatedStubs) lazy.orderedKeys
-    placeholderNames = Set.fromFoldable $
-      Array.mapMaybe
-        (\(Tuple (Module m) isStub) -> if isStub then Just (unwrap m.name) else Nothing)
-        built
-    orderedMods = map (\(Tuple m _) -> m) built
-    digests = Map.fromFoldable (map (\e -> Tuple e.name e.digest) lazy.moduleEntries)
-    hooks = makeLazyHooks lazy placeholderNames
-  pure
-    { modules: sortModules (List.fromFoldable orderedMods)
-    , digests
-    , cacheable: true
-    , prepareFresh: hooks.prepareFresh
-    , materializeAll: hooks.materializeAll
-    }
-  where
-  buildOne realMap entryByName stubs k = case Map.lookup k realMap of
-    Just mod -> Just (Tuple mod false)
-    Nothing -> case Map.lookup k entryByName, Map.lookup k stubs of
-      Just e, Just s -> Just (Tuple (StubCache.makePlaceholderModule e s) true)
-      _, _ -> Nothing
-
-makeLazyHooks
-  :: LazyFrontendResult
-  -> Set String
-  -> { prepareFresh :: Module Ann -> Aff (Module Ann)
-     , materializeAll :: List (Module Ann) -> Aff (List (Module Ann))
-     }
-makeLazyHooks lazy placeholderNames = { prepareFresh, materializeAll }
-  where
-  prepareFresh mod@(Module m) =
-    if not (Set.member (unwrap m.name) placeholderNames) then pure mod
-    else liftEffect (lazy.materializeOne (unwrap m.name)) >>= case _ of
-      Left err -> throwError (error err)
-      Right actual -> pure actual
-
-  materializeAll mods =
-    let
-      missing = Array.filter (\k -> Set.member k placeholderNames)
-        (map (\(Module m) -> unwrap m.name) (Array.fromFoldable mods))
-    in
-      if Array.null missing then pure mods
-      else do
-        mat <- lazy.materializeKeys missing
-        traverse
-          ( \mod@(Module m) ->
-              if not (Set.member (unwrap m.name) placeholderNames) then pure mod
-              else case Map.lookup (unwrap m.name) mat of
-                Just actual -> pure actual
-                Nothing -> throwError (error ("Missing materialized module: " <> unwrap m.name))
-          )
-          mods

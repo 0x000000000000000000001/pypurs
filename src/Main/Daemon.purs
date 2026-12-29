@@ -37,6 +37,7 @@ import Main.Options as Options
 import Mu.Api (emptyWarmMuCache)
 import Pypurs.Build.Daemon as Ffi
 import Pypurs.Build.Metrics as Metrics
+import Pypurs.Build.StubCache as StubCache
 import Pypurs.Frontend.MuHost as Host
 import Pypurs.Frontend.MuHost.Fs as HostFs
 import Pypurs.Frontend.Path (joinPath)
@@ -242,7 +243,7 @@ initWarmRef warmMap absOut outScopeKey options mbPrev canReusePaths =
   if options.noCache || options.fromCoreFn then pure Nothing
   else do
     hasMetaIdx <- Host.fileExists (joinPath (joinPath absOut ".pypurs-cache") "meta-index-v1.bin")
-    hasStubs <- Host.fileExists (joinPath (joinPath absOut ".mu-cache") "pypurs-stubs-v1.bin")
+    hasStubs <- Host.fileExists (joinPath (joinPath absOut ".mu-cache") StubCache.stubCacheFileName)
     let
       mbEntry = Map.lookup outScopeKey warmMap
       initWarm = case mbEntry of

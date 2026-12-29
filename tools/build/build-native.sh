@@ -134,9 +134,13 @@ cp "$ROOT/Cargo.toml" "$WORK/Cargo.toml"
   echo "      path: \"$PBO_DIR\""
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
-  if [[ -d "$HTDOCS/purlog" ]]; then
+  if [[ -n "${PYPURS_PURLOG_DIR:-}" && -d "$PYPURS_PURLOG_DIR" ]]; then
     echo "    purlog:"
-    echo "      path: \"$HTDOCS/purlog\""
+    echo "      path: \"$PYPURS_PURLOG_DIR\""
+  else
+    echo "    purlog:"
+    echo "      git: https://github.com/0x000000000000000000001/purlog.git"
+    echo "      ref: ab8023cc7a832726b90942d65002c73085f0842d"
   fi
   for d in "$LIB_ROOT"/purust-*; do
     if [[ -d "$d" && -f "$d/spago.yaml" ]]; then

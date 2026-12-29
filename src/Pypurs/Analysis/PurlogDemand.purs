@@ -7,6 +7,7 @@ module Pypurs.Analysis.PurlogDemand
   , applyDemand
   , computePyDemand
   , demandHashForModule
+  , extractModuleFacts
   , formatDemandStats
   , isModuleReachable
   , pruneModuleWithDemand
@@ -177,13 +178,18 @@ collectBinder selfMod st = case _ of
 computePyDemand
   :: Maybe String
   -> Array (Module Ann)
+  -> Map String ModuleFacts
   -> Map ModuleName String
   -> DemandResult
-computePyDemand mbMain mods foreignMap = case mbMain of
+computePyDemand mbMain mods precomputedFacts foreignMap = case mbMain of
   Nothing -> emptyDemand
   Just mainMod ->
     let
-      facts = map extractModuleFacts mods
+      facts = map
+        ( \mod@(Module m) ->
+            fromMaybe (extractModuleFacts mod) (Map.lookup (unwrap m.name) precomputedFacts)
+        )
+        mods
       knownMods = Set.fromFoldable (map _.name facts)
       modByMangled = foldl addMangled Map.empty facts
       ffiEntries = Map.toUnfoldable foreignMap :: Array (Tuple ModuleName String)
@@ -329,15 +335,16 @@ applyDemand
   :: Boolean
   -> Maybe String
   -> List (Module Ann)
+  -> Map String ModuleFacts
   -> Map ModuleName String
   -> Map String String
   -> DemandApplication
-applyDemand usePurlog mbMain modules foreignMap digests =
+applyDemand usePurlog mbMain modules demandFacts foreignMap digests =
   if not usePurlog then
     { demand: emptyDemand, modules, foreignMap, digests }
   else
     let
-      demand = computePyDemand mbMain (Array.fromFoldable modules) foreignMap
+      demand = computePyDemand mbMain (Array.fromFoldable modules) demandFacts foreignMap
     in
       if not demand.enabled then
         { demand, modules, foreignMap, digests }

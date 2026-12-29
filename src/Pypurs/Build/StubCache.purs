@@ -1,10 +1,13 @@
--- | Compact binary sidecar cache of lightweight CoreFn module stubs so warm
--- | incremental builds avoid eager `mu` materialization on backend cache hits.
+-- | Compact binary sidecar cache (v2) of lightweight CoreFn module stubs and
+-- | `Purlog.Demand` module facts so warm incremental builds avoid eager `mu`
+-- | materialization on backend cache hits in both Dev and Release modes.
 module Pypurs.Build.StubCache
   ( ModuleStub
+  , stubCacheFileName
   , loadStubs
   , saveStubs
   , extractStub
+  , stubToModuleFacts
   , makePlaceholderModule
   ) where
 
@@ -19,6 +22,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Mu.Api (ModuleManifestEntry)
+import Pypurs.Analysis.PurlogDemand (extractModuleFacts)
 import Pypurs.Build.CacheBin as Bin
 import Pypurs.Build.CacheWire.ExprType
   ( openWireReader
@@ -28,11 +32,9 @@ import Pypurs.Build.CacheWire.ExprType
   )
 import Pypurs.Build.CacheWire.Primitives
   ( readArray
-  , readBool
   , readMap
   , readMaybe
   , writeArray
-  , writeBool
   , writeMap
   , writeMaybe
   )
@@ -47,40 +49,62 @@ import PureScript.Backend.Optimizer.CoreFn
   , Module(..)
   , ModuleName(..)
   , Qualified(..)
+  , ReExport(..)
   , emptySpan
   , importName
   )
+import Purlog.Demand (DeclRef, ModuleFacts)
+
+stubCacheFileName :: String
+stubCacheFileName = "pypurs-stubs-v2.bin"
+
+stubCacheFormatVersion :: Int
+stubCacheFormatVersion = 2
 
 type ModuleStub =
   { name :: String
   , digest :: String
-  , exportsMain :: Boolean
+  , exports :: Array String
   , imports :: Array String
+  , reExports :: Array ReExport
   , foreign :: Map Ident (Maybe ExprType)
-  , untypedPrivates :: Array String
+  , untypedDecls :: Array String
+  , declRefs :: Map String (Array DeclRef)
   }
 
 stubAnn :: Ann
 stubAnn = Ann { span: emptySpan, meta: Nothing, type: Nothing, sourceUsage: Nothing }
 
 extractStub :: String -> Module Ann -> ModuleStub
-extractStub digest (Module m) =
-  { name: unwrap m.name
-  , digest
-  , exportsMain: Array.elem (Ident "main") m.exports
-  , imports: map (unwrap <<< importName) m.imports
-  , foreign: m.foreign
-  , untypedPrivates: computeUntypedPrivates m.exports m.decls
+extractStub digest mod@(Module m) =
+  let
+    facts = extractModuleFacts mod
+  in
+    { name: unwrap m.name
+    , digest
+    , exports: facts.exports
+    , imports: map (unwrap <<< importName) m.imports
+    , reExports: m.reExports
+    , foreign: m.foreign
+    , untypedDecls: computeUntypedDecls m.decls
+    , declRefs: facts.declRefs
+    }
+
+stubToModuleFacts :: ModuleStub -> ModuleFacts
+stubToModuleFacts stub =
+  { name: stub.name
+  , exports: stub.exports
+  , foreignNames: map unwrap (Array.fromFoldable (Map.keys stub.foreign))
+  , declRefs: stub.declRefs
   }
 
-computeUntypedPrivates :: Array Ident -> Array (Bind Ann) -> Array String
-computeUntypedPrivates exports decls =
+computeUntypedDecls :: Array (Bind Ann) -> Array String
+computeUntypedDecls decls =
   let
-    exported = Set.fromFoldable exports
     flat = Array.concatMap flatten decls
-    privateUntyped = Set.fromFoldable (map bindingIdent (Array.filter isUntyped flat))
+    untyped = Set.fromFoldable (map bindingIdent (Array.filter isUntyped flat))
   in
-    map unwrap (Array.fromFoldable (Set.difference privateUntyped exported))
+    map unwrap (Array.fromFoldable untyped)
   where
   flatten = case _ of
     NonRec b -> [ b ]
@@ -108,16 +132,16 @@ makePlaceholderModule entry stub =
     , path: entry.path
     , span: emptySpan { path = entry.path }
     , imports: map (\imp -> Import stubAnn (ModuleName imp)) stub.imports
-    , exports: if stub.exportsMain then [ Ident "main" ] else []
-    , reExports: []
-    , decls: map mkPrivateDecl stub.untypedPrivates
+    , exports: map Ident stub.exports
+    , reExports: stub.reExports
+    , decls: map mkUntypedDecl stub.untypedDecls
     , foreign: stub.foreign
     , comments: []
     , dataDecls: []
     , classDecls: []
     }
   where
-  mkPrivateDecl id_ =
+  mkUntypedDecl id_ =
     NonRec (Binding stubAnn (Ident id_) (ExprVar stubAnn (Qualified Nothing (Ident id_))))
 
 loadStubs :: String -> Effect (Map String ModuleStub)
@@ -126,23 +150,33 @@ loadStubs filePath = do
   openWireReader bytes >>= case _ of
     Nothing -> pure Map.empty
     Just wr -> do
-      stubs <- readArray wr.r \_ -> do
-        name <- Bin.readStr wr.r
-        digest <- Bin.readStr wr.r
-        exportsMain <- readBool wr.r
-        imports <- readArray wr.r Bin.readStr
-        foreignMap <- readMap wr.r (\r' -> Ident <$> Bin.readStr r')
-          (\r' -> readMaybe r' (\_ -> readExprType wr))
-        untypedPrivates <- readArray wr.r Bin.readStr
-        pure { name, digest, exportsMain, imports, foreign: foreignMap, untypedPrivates }
-      atEnd <- wireReaderAtEnd wr
-      pure $
-        if atEnd then Map.fromFoldable (map (\s -> Tuple s.name s) stubs)
-        else Map.empty
+      version <- Bin.readU8 wr.r
+      if version /= stubCacheFormatVersion then pure Map.empty
+      else do
+        stubs <- readArray wr.r \_ -> readStub wr
+        atEnd <- wireReaderAtEnd wr
+        pure $
+          if atEnd then Map.fromFoldable (map (\s -> Tuple s.name s) stubs)
+          else Map.empty
+  where
+  readStub wr = do
+    name <- Bin.readStr wr.r
+    digest <- Bin.readStr wr.r
+    exports <- readArray wr.r Bin.readStr
+    imports <- readArray wr.r Bin.readStr
+    reExports <- readArray wr.r \r' ->
+      ReExport <$> (ModuleName <$> Bin.readStr r') <*> (Ident <$> Bin.readStr r')
+    foreignMap <- readMap wr.r (\r' -> Ident <$> Bin.readStr r')
+      (\r' -> readMaybe r' (\_ -> readExprType wr))
+    untypedDecls <- readArray wr.r Bin.readStr
+    declRefs <- readMap wr.r Bin.readStr
+      (\r' -> readArray r' \r2 -> { mod: _, ident: _ } <$> Bin.readStr r2 <*> Bin.readStr r2)
+    pure { name, digest, exports, imports, reExports, foreign: foreignMap, untypedDecls, declRefs }
 
 saveStubs :: String -> Map String ModuleStub -> Effect Unit
 saveStubs filePath stubs = do
   w <- Bin.newWriter
+  Bin.writeU8 w stubCacheFormatVersion
   let arr = Array.fromFoldable (Map.values stubs)
   writeArray w writeStub arr
   bytes <- Bin.finishWriter w
@@ -151,8 +185,14 @@ saveStubs filePath stubs = do
   writeStub w' s = do
     Bin.writeStr w' s.name
     Bin.writeStr w' s.digest
-    writeBool w' s.exportsMain
+    writeArray w' Bin.writeStr s.exports
     writeArray w' Bin.writeStr s.imports
+    writeArray w'
+      (\w2 (ReExport (ModuleName rm) (Ident ri)) -> Bin.writeStr w2 rm *> Bin.writeStr w2 ri)
+      s.reExports
     writeMap w' (\w2 (Ident id_) -> Bin.writeStr w2 id_) (\w2 -> writeMaybe w2 writeExprType)
       s.foreign
-    writeArray w' Bin.writeStr s.untypedPrivates
+    writeArray w' Bin.writeStr s.untypedDecls
+    writeMap w' Bin.writeStr
+      (\w2 refs -> writeArray w2 (\w3 r -> Bin.writeStr w3 r.mod *> Bin.writeStr w3 r.ident) refs)
+      s.declRefs

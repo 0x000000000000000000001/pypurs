@@ -1,16 +1,17 @@
 # Source map
 
-Generated from module headers by `npm run docs:source-map` (127 modules across 10 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
+Generated from module headers by `npm run docs:source-map` (130 modules across 11 architectural layers). Do not edit by hand; `npm run check:source-map` fails when this page is stale.
 
 ## Layers
 
 | Layer | Namespace | Modules | Responsibility |
 | --- | --- | ---: | --- |
-| [CLI & Orchestration](#cli-orchestration) | `Main`, `Main.*` | 10 | CLI entry points, option parsing, workspace preparation, project scaffolding, build orchestration, watch mode, and output emission. |
+| [CLI & Orchestration](#cli-orchestration) | `Main`, `Main.*` | 11 | CLI entry points, option parsing, workspace preparation, project scaffolding, build orchestration, watch mode, and output emission. |
 | [Core Leaf Modules](#core-leaf-modules) | `Pypurs.Budget`, `Pypurs.Hash`, `Pypurs.RuntimeNames` | 3 | Shared numeric safety valves, SHA-256 content fingerprints, and canonical Python runtime helper identifiers available to every layer. |
 | [Python AST](#python-ast) | `Pypurs.PyAst`, `Pypurs.PyAst.*` | 2 | Typed Python 3.12+ AST definitions, keyword escaping, and mangled identifier names. |
 | [Frontend](#frontend) | `Pypurs.Frontend.*` | 12 | Embedded `mu` compiler coordination, typed-module bridging, host capabilities, and Spago workspace source resolution. |
 | [Foreign Function Interface](#foreign-function-interface) | `Pypurs.Foreign.*` | 4 | Idiomatic Python FFI scanning, pure FFI shim analysis, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution. |
+| [Whole-Program Analysis](#whole-program-analysis) | `Pypurs.Analysis.*` | 2 | Whole-program Release declaration reachability, export-demand pruning, and Python FFI reference scanning powered by `Purlog.Demand`. |
 | [TAST Optimization Passes](#tast-optimization-passes) | `Pypurs.TastPass.*` | 28 | Release-mode typed-AST (`BackendModule -> BackendModule`) optimization pipeline: ThunkFusion, CountedEndoFusion, GenericDeforest, cross-module StaticSpec, and Simplify. |
 | [Code Generation](#code-generation) | `Pypurs.CodeGen.*` | 22 | TAST-to-Python lowering, TCO loop synthesis, binding groups, primitive/Int32/string/array/ST intrinsics, and direct Effect/ST loops. |
 | [Python AST Optimization Passes](#python-ast-optimization-passes) | `Pypurs.PyPass.*` | 23 | Post-lowering Python AST optimization pipeline: loop capture freezing, lambda lifting, self-tail-rec lowering, Maybe deforestation, TCO record ownership, scalar induction, thunk fusion, and dead-local cleanup. |
@@ -30,6 +31,7 @@ CLI entry points, option parsing, workspace preparation, project scaffolding, bu
 | [`Main.Generate.Emit`](../../src/Main/Generate/Emit.purs) | Shared output emission, restoration, and PBO builder configuration helpers. |
 | [`Main.Generate.Worker`](../../src/Main/Generate/Worker.purs) | Per-module DAG-aware TAST optimization, codegen, PyPass, early-cutoff publishing, and emission worker. |
 | [`Main.Init`](../../src/Main/Init.purs) | `pypurs init [dir] [--force]` zero-dependency starter project scaffolder. |
+| [`Main.Load`](../../src/Main/Load.purs) | Input discovery and lazy CoreFn loading for `Main` (embedded `mu` or `--from-corefn`). |
 | [`Main.Options`](../../src/Main/Options.purs) | CLI option parsing, usage help, and version identity for pypurs. |
 | [`Main.Selection`](../../src/Main/Selection.purs) | Select target main modules and prune CoreFn modules to their reachable import closure. |
 | [`Main.Watch`](../../src/Main/Watch.purs) | Foreground `--watch` rebuild loop for `.purs` and `.py` source files. |
@@ -82,6 +84,15 @@ Idiomatic Python FFI scanning, pure FFI shim analysis, `@pypurs_export` and `asy
 | [`Pypurs.Foreign.PureFfi`](../../src/Pypurs/Foreign/PureFfi.purs) | Conservative syntactic analyzer for pure curried `# pypurs: raw` Python FFI wrappers (projections `def f(x): return x`, forwarding applications, and unit/empty-object shims such as `Unsafe.Coerce.unsafeCoerce` and `Partial.Unsafe._unsafePartial`), enabling `Pypurs.TastPass.Simplify` to eliminate zero-cost FFI wrappers generically without hardcoded module names. |
 | [`Pypurs.Foreign.PyFiles`](../../src/Pypurs/Foreign/PyFiles.purs) | Discover and read sibling Python FFI `.py` files alongside `.purs` modules. |
 | [`Pypurs.Foreign.Scan`](../../src/Pypurs/Foreign/Scan.purs) | Scan idiomatic Python 3.12+ FFI files for top-level defs, async defs, multi-line signatures, constants, `@pypurs_export("...")` aliases, and `# pypurs: raw` pragmas. |
+
+## Whole-Program Analysis
+
+Whole-program Release declaration reachability, export-demand pruning, and Python FFI reference scanning powered by `Purlog.Demand`.
+
+| Module | Responsibility |
+| --- | --- |
+| [`Pypurs.Analysis.PurlogDemand`](../../src/Pypurs/Analysis/PurlogDemand.purs) | Whole-program Release declaration reachability and export-demand pruning for `pypurs`, powered by the target-independent `Purlog.Demand` solver. |
+| [`Pypurs.Analysis.PurlogDemand.FfiScan`](../../src/Pypurs/Analysis/PurlogDemand/FfiScan.purs) | Conservative Python FFI cross-module reference scanner for `Purlog.Demand`. |
 
 ## TAST Optimization Passes
 
@@ -211,5 +222,5 @@ Content-addressed modular binary cache v3, stub cache, early cutoff validation, 
 | [`Pypurs.Build.ModuleCache.Validate`](../../src/Pypurs/Build/ModuleCache/Validate.purs) | Early-cutoff candidate validation and dependency analysis for ModuleCache v2. |
 | [`Pypurs.Build.Parallel`](../../src/Pypurs/Build/Parallel.purs) | Host-backed parallelism primitives (Rust threads on native, sequential on JS). |
 | [`Pypurs.Build.Profile`](../../src/Pypurs/Build/Profile.purs) | Invocation-local, observational timings for `--profile-build`. |
-| [`Pypurs.Build.StubCache`](../../src/Pypurs/Build/StubCache.purs) | Compact binary sidecar cache of lightweight CoreFn module stubs so warm incremental builds avoid eager `mu` materialization on backend cache hits. |
+| [`Pypurs.Build.StubCache`](../../src/Pypurs/Build/StubCache.purs) | Compact binary sidecar cache (v2) of lightweight CoreFn module stubs and `Purlog.Demand` module facts so warm incremental builds avoid eager `mu` materialization on backend cache hits in both Dev and Release modes. |
 | [`Pypurs.Build.Watch`](../../src/Pypurs/Build/Watch.purs) | Foreground source-file watcher for `--watch` (works on JS and native hosts). |

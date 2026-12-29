@@ -57,6 +57,13 @@ const layers = [
       'Idiomatic Python FFI scanning, pure FFI shim analysis, `@pypurs_export` and `async def` wrapper generation, and companion `.py` file resolution.',
   },
   {
+    title: 'Whole-Program Analysis',
+    namespace: '`Pypurs.Analysis.*`',
+    match: /^Pypurs\.Analysis(\.|$)/,
+    description:
+      'Whole-program Release declaration reachability, export-demand pruning, and Python FFI reference scanning powered by `Purlog.Demand`.',
+  },
+  {
     title: 'TAST Optimization Passes',
     namespace: '`Pypurs.TastPass.*`',
     match: /^Pypurs\.TastPass(\.|$)/,

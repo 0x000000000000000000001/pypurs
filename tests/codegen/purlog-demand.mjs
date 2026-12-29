@@ -366,3 +366,123 @@ main = say beta
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('StubCache v2: warm 1-file Release edit avoids materializing unchanged modules and preserves FFI/re-export soundness', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'purlog-pypurs-stubcache-'));
+  try {
+    writeMultiTypeProject(dir);
+    // Make FfiTarget (a wholeReachable module via FfiConsumer.py) re-export DeadLib so
+    // StubCache v2's persisted `reExports` and `:re:<hash>` cache digest are exercised end-to-end.
+    fs.writeFileSync(
+      path.join(dir, 'src', 'FfiTarget.purs'),
+      `module FfiTarget (secretValue, module DeadLib) where
+
+import DeadLib (deadSentinel)
+
+secretValue :: String
+secretValue = "from-ffi-target"
+`,
+    );
+    const stubsV2 = path.join(dir, 'out', '.mu-cache', 'pypurs-stubs-v2.bin');
+
+    // 1. Cold Release build writes StubCache v2, prunes DeadLib, and omits DeadLib re-export from FfiTarget.
+    const cold = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir);
+    assert.equal(
+      fs.existsSync(stubsV2),
+      true,
+      'Cold Release build must persist pypurs-stubs-v2.bin',
+    );
+    assert.ok(fs.statSync(stubsV2).size > 0, 'pypurs-stubs-v2.bin must be non-empty');
+    assert.match(cold.stderr, /\[pypurs\] purlog demand: live=\d+\/\d+ dead=[1-9]\d*/);
+    assert.equal(fs.existsSync(path.join(dir, 'out', '_ps', 'm_DeadLib.py')), false);
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(dir, 'out', '_ps', 'm_FfiTarget.py'), 'utf8'),
+      /m_DeadLib/,
+      'FfiTarget must omit DeadLib re-export while DeadLib is dead',
+    );
+    assert.equal(
+      execFileSync(pythonExe, ['out/Main/main.py'], { cwd: dir, encoding: 'utf8' }).trim(),
+      'live:from-ffi-target:mod-only',
+    );
+
+    // 2. Warm 1-file literal edit in Main.purs: all 5 unchanged modules served from StubCache v2
+    //    with 0 eager mu materializations and 100 % backend cache hits on unchanged reachable modules.
+    const mainPath = path.join(dir, 'src', 'Main.purs');
+    const origMain = fs.readFileSync(mainPath, 'utf8');
+    fs.writeFileSync(mainPath, origMain.replace('"live"', '"live-v2"'));
+
+    const warm = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir);
+    assert.match(warm.stderr, /\[pypurs\] mu: 1 compiled, 5 cached \(6 total\)/);
+    assert.match(warm.stderr, /\[pypurs\] stubs: 5 cached, 0 materialized/);
+    assert.match(warm.stderr, /\[pypurs\] purlog demand: live=\d+\/\d+ dead=[1-9]\d*/);
+    assert.match(warm.stderr, /\[pypurs\] cache: 4 hits, 1 misses, 1 stores/);
+    assert.equal(fs.existsSync(path.join(dir, 'out', '_ps', 'm_DeadLib.py')), false);
+    assert.equal(
+      execFileSync(pythonExe, ['out/Main/main.py'], { cwd: dir, encoding: 'utf8' }).trim(),
+      'live-v2:from-ffi-target:mod-only',
+    );
+
+    // 3. FFI edit makes DeadLib reachable and changes FfiTarget's surviving reExports (:re:<hash>):
+    //    even with all 6 .purs modules cached in StubCache v2, prepareFresh materializes & updates
+    //    DeadLib, FfiConsumer, and FfiTarget cleanly (without touching FfiTarget.purs!).
+    const ffiPath = path.join(dir, 'src', 'FfiConsumer.py');
+    const origFfi = fs.readFileSync(ffiPath, 'utf8');
+    fs.writeFileSync(
+      ffiPath,
+      origFfi.replace(
+        'return f"{prefix}:{ft.secretValue}:{tag}"',
+        'from _ps import m_DeadLib as dl\n    return f"{prefix}:{ft.secretValue}:{tag}:{ft.deadSentinel(42)}:{dl.deadSentinel(7)}"',
+      ),
+    );
+    const ffiRes = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir);
+    assert.match(ffiRes.stderr, /\[pypurs\] mu: 0 compiled, 6 cached \(6 total\)/);
+    assert.match(ffiRes.stderr, /\[pypurs\] stubs: 6 cached, 0 materialized/);
+    assert.equal(
+      fs.existsSync(path.join(dir, 'out', '_ps', 'm_DeadLib.py')),
+      true,
+      'DeadLib must be materialized and emitted once referenced by FFI',
+    );
+    assert.match(
+      fs.readFileSync(path.join(dir, 'out', '_ps', 'm_FfiTarget.py'), 'utf8'),
+      /m_DeadLib/,
+      'FfiTarget must re-export DeadLib once DeadLib becomes whole-reachable (:re: digest invalidation)',
+    );
+    assert.equal(
+      execFileSync(pythonExe, ['out/Main/main.py'], { cwd: dir, encoding: 'utf8' }).trim(),
+      'live-v2:from-ffi-target:mod-only:42:7',
+    );
+
+    // 4. Subsequent warm 1-file edit in Main.purs MUST hit cache for FfiTarget (proving StubCache v2
+    //    reproduces the exact `:re:<hash>` digest for whole-reachable modules with surviving re-exports).
+    fs.writeFileSync(mainPath, origMain.replace('"live"', '"live-v3"'));
+    const warmRe = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir);
+    assert.match(warmRe.stderr, /\[pypurs\] mu: 1 compiled, 5 cached \(6 total\)/);
+    assert.match(warmRe.stderr, /\[pypurs\] stubs: 5 cached, 0 materialized/);
+    assert.match(warmRe.stderr, /\[pypurs\] cache: 5 hits, 1 misses, 1 stores/);
+    assert.equal(
+      execFileSync(pythonExe, ['out/Main/main.py'], { cwd: dir, encoding: 'utf8' }).trim(),
+      'live-v3:from-ffi-target:mod-only:42:7',
+    );
+
+    // 5. Corrupt StubCache v2 gracefully misses & rebuilds without failing.
+    fs.writeFileSync(stubsV2, Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+    const recovered = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir);
+    assert.match(recovered.stderr, /\[pypurs\] stubs: 0 cached, 6 materialized/);
+    assert.match(recovered.stderr, /\[pypurs\] cache: 6 hits, 0 misses, 0 stores/);
+
+    // 6. Repeat warm 1-file edit on pypurs-native when built.
+    if (fs.existsSync(nativeBin)) {
+      fs.writeFileSync(mainPath, origMain.replace('"live"', '"live-native"'));
+      const warmNative = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir, {}, true);
+      assert.match(warmNative.stderr, /\[pypurs\] mu: 1 compiled, 5 cached \(6 total\)/);
+      assert.match(warmNative.stderr, /\[pypurs\] stubs: 5 cached, 0 materialized/);
+      assert.match(warmNative.stderr, /\[pypurs\] cache: 5 hits, 1 misses, 1 stores/);
+      assert.equal(
+        execFileSync(pythonExe, ['out/Main/main.py'], { cwd: dir, encoding: 'utf8' }).trim(),
+        'live-native:from-ffi-target:mod-only:42:7',
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
