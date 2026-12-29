@@ -33,14 +33,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/purescript-backend-optimizer
-          ref: e2c2f597af94695c958758a61823db093d422e4d
+          ref: 5a5e44530f0df1a27bf2cc343e3b6e11e73feea8
           path: purescript-backend-optimizer-pypurs
 
       - name: Checkout pinned mu compiler
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/mu
-          ref: facc9b1c42dcfb585e73127e4d4153419ee6ff37
+          ref: d038385cbb7dc606b134462eee5e11cb8c2763b2
           path: mu-pypurs
 
       - name: Fetch pinned pypurs-* libraries
@@ -140,14 +140,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/purescript-backend-optimizer
-          ref: e2c2f597af94695c958758a61823db093d422e4d
+          ref: 5a5e44530f0df1a27bf2cc343e3b6e11e73feea8
           path: purescript-backend-optimizer-pypurs
 
       - name: Checkout pinned mu compiler
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/mu
-          ref: facc9b1c42dcfb585e73127e4d4153419ee6ff37
+          ref: d038385cbb7dc606b134462eee5e11cb8c2763b2
           path: mu-pypurs
 
       - name: Set up Node.js

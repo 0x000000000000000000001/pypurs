@@ -3,12 +3,12 @@
     "package": "backend-optimizer",
     "repository": "0x000000000000000000001/purescript-backend-optimizer",
     "path": "../../purescript-backend-optimizer-pypurs",
-    "revision": "e2c2f597af94695c958758a61823db093d422e4d"
+    "revision": "5a5e44530f0df1a27bf2cc343e3b6e11e73feea8"
   },
   "mu": {
     "package": "mu",
     "repository": "0x000000000000000000001/mu",
     "path": "../../mu-pypurs",
-    "revision": "facc9b1c42dcfb585e73127e4d4153419ee6ff37"
+    "revision": "d038385cbb7dc606b134462eee5e11cb8c2763b2"
   }
 }

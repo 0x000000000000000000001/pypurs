@@ -21,12 +21,12 @@
     };
 
     pbo = {
-      url = "github:0x000000000000000000001/purescript-backend-optimizer/e2c2f597af94695c958758a61823db093d422e4d";
+      url = "github:0x000000000000000000001/purescript-backend-optimizer/5a5e44530f0df1a27bf2cc343e3b6e11e73feea8";
       flake = false;
     };
 
     mu = {
-      url = "github:0x000000000000000000001/mu/facc9b1c42dcfb585e73127e4d4153419ee6ff37";
+      url = "github:0x000000000000000000001/mu/d038385cbb7dc606b134462eee5e11cb8c2763b2";
       flake = false;
     };
   };
