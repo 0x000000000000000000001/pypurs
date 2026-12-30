@@ -5,18 +5,35 @@ All notable changes to `pypurs` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-30
 
 ### Added
 
+- **`Purlog.Demand` release reachability, export pruning, and `StubCache` v2:**
+  - Integrated whole-program `Purlog.Demand` reachability analysis (`Pypurs.Analysis.PurlogDemand` and `Pypurs.Analysis.PurlogDemand.FfiScan`, pinning `purlog` v0.1.0) to prune dead exports and unreachable code in release builds.
+  - Upgraded modular stub caching to `StubCache` v2 with dedicated regression coverage ([`tests/codegen/purlog-demand.mjs`](tests/codegen/purlog-demand.mjs)).
 - **Opt-in persistent Unix-socket build daemon (`--daemon`, `PYPURS_DAEMON=1`, `pypurs daemon start|stop|status`):**
-  - Strictly opt-in by default (zero background processes spawned without `--daemon` or `PYPURS_DAEMON=1`; `PYPURS_DAEMON=1` is ignored under `CI=true` or `--no-daemon`).
+  - Strictly opt-in by default (zero background processes spawned without `--daemon` or `PYPURS_DAEMON=1`; `PYPURS_DAEMON=1` is ignored under `CI=true`, `--no-daemon`, or `--watch`, and `--daemon` is mutually exclusive with `--watch`).
   - Per-binary Unix socket `/tmp/pypurs-daemon-<uid>-<hash>.sock` keyed on `(exe, size, mtime)` with `0o600` permissions, detached `setsid` auto-start, `SIGINT`/`SIGTERM` socket cleanup, configurable idle auto-shutdown (`PYPURS_DAEMON_IDLE_SECS`, default `1800` s = 30 min, `0` disables), and transparent local fallback on non-Unix or Node.js (`pypurs.js`) hosts.
-  - Warm in-memory caches capped at 4 workspaces LRU: pruned Spago workspace discovery (`Pypurs.Frontend.Compile` with `ModuleNotFound` fallback), content-addressed `WarmMuCache` interfaces in `mu`, in-memory `StubCache` / `CachedMeta`, signature-validated `CacheIndex` RAM cache (`Pypurs.Build.CacheBin`), and parallel proven-hit publishing (`Pypurs.Build.ModuleCache`).
+  - Warm in-memory caches capped at 4 workspaces LRU: pruned Spago workspace discovery (`Pypurs.Frontend.Compile` with `ModuleNotFound` fallback), content-addressed `WarmMuCache` interfaces in `mu`, in-memory `StubCache` / `CachedMeta`, signature-validated `CacheIndex` RAM cache (`Pypurs.Build.CacheBin`), persistent `GlobalPool` worker pool with async `purmeta` cleanup, and parallel proven-hit publishing (`Pypurs.Build.ModuleCache`).
   - Hardened long-lived Rust caches (`PACK_CACHE` `(path, mtime, len)` validation, `CREATED_DIRS` `is_dir()` re-check, `mkdirAndWriteIfChanged` `NotFound` recovery) for seamless recovery after external `rm -rf output`.
   - Non-intrusive discoverability `tip:` on interactive TTY stderr when a non-daemon local build exceeds 250 ms (suppressed under `-q`, `--json-errors`, `--profile-build`, `--no-daemon`, `--watch`, non-TTY pipes, and `CI=true`).
   - Dedicated parity and lifecycle suite [`tests/codegen/daemon.mjs`](tests/codegen/daemon.mjs) verifying byte-for-byte parity vs cold CLI across no-op, literal edit, structural edit, FFI `.py` edit, module add/remove, type error + recovery, `--dev`/`--release`/`--bundle-only` switches, external `rm -rf output`, auto-start, LRU cap, idle auto-shutdown, JS host fallback, and PTY `tip:` behavior.
   - Measured Apple M4 Pro latencies (`pypurs-native`): `examples/task-list-api` (162 modules) drops to **`3.7 - 4.9 ms`** no-op (`5.6x - 6.4x`) and **`36 - 43 ms`** 1-file edit; `b8x` (2,711 workspace / 1,287 reachable) drops to **`5.5 - 5.6 ms`** no-op (`14.8x - 14.9x`) and **`~101 ms`** (`--dev`) / **`~129 ms`** (`--release`) 1-file edit.
+- **New and generalized optimization passes:**
+  - Added `RefScalarize` (`PyPass`) to scalarize local mutable reference cells in loops.
+  - Generalized `ThunkFusion`, `CountedEndoFusion`, `ArrayLoops`, `TcoRecordOpt`, and `Peephole` across types (`Int`, `Number`, `String`, `Boolean`, `Record`, ADT, `newtype`), validated with 5-matrix multi-type, IEEE-754, and adversarial regression tests.
+- **Native macOS arm64 thin LTO:** enabled thin LTO via rustc `ld64.lld` in `tools/build/build-native.sh`.
+
+### Changed
+
+- **Rebased PBO and `mu` toolchain pins:** pinned `purescript-backend-optimizer` (`748413e`) and `mu` (`d038385`) across `tools/check/toolchain.json`, `bootstrap-sources.json`, `flake.nix`, and CI workflows.
+
+### Fixed
+
+- **`Int32Range` soundness hardening:** preserved post-branch control-flow ranges, `wrap32` wraparound semantics, widened loop bounds, and unbounded intervals, with dedicated soundness regressions ([`tests/codegen/int32range-soundness.mjs`](tests/codegen/int32range-soundness.mjs), [`tests/codegen/diff-fuzz-regressions.mjs`](tests/codegen/diff-fuzz-regressions.mjs)).
+- **Runtime and FFI correctness:** fixed lone UTF-16 surrogate handling, `Node.Process` exit codes (`setExitCode`), `Number.pow`, `String.trim`, and hardened `ST.Partial` indexing.
+- **Optimizer soundness (`TastPass` and `PyPass`):** preserved binder identifiers in `floatCommonBranchAbs` and `let` renaming; closed 7 soundness edge cases across Int32, IEEE-754, aliasing, and `ClosedRegion`; hardened hygiene, laziness, mutation safety, UCS-4 folding, and strictness.
 
 ## [1.1.0] - 2026-12-25
 

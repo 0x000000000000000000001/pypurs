@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/purescript-backend-optimizer
-          ref: 5a5e44530f0df1a27bf2cc343e3b6e11e73feea8
+          ref: 748413e8883d87e8227bb9e3f3cd1755b94bbf2c
           path: purescript-backend-optimizer-pypurs
 
       - name: Checkout pinned mu compiler
@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 0x000000000000000000001/purescript-backend-optimizer
-          ref: 5a5e44530f0df1a27bf2cc343e3b6e11e73feea8
+          ref: 748413e8883d87e8227bb9e3f3cd1755b94bbf2c
           path: purescript-backend-optimizer-pypurs
 
       - name: Checkout pinned mu compiler

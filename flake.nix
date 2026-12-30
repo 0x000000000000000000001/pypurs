@@ -21,7 +21,7 @@
     };
 
     pbo = {
-      url = "github:0x000000000000000000001/purescript-backend-optimizer/5a5e44530f0df1a27bf2cc343e3b6e11e73feea8";
+      url = "github:0x000000000000000000001/purescript-backend-optimizer/748413e8883d87e8227bb9e3f3cd1755b94bbf2c";
       flake = false;
     };
 
@@ -50,7 +50,7 @@
       packages = forAllSystems (system:
         let
           pkgs = nixpkgsFor.${system};
-          version = "1.1.0";
+          version = "1.2.0";
 
           pypurs = pkgs.mkSpagoDerivation {
             pname = "pypurs";
@@ -140,7 +140,7 @@
 
           smoke = pkgs.runCommand "pypurs-smoke" { } ''
             ${self.packages.${system}.default}/bin/pypurs --version > version.log
-            grep -q 'pypurs 1.1.0' version.log
+            grep -q 'pypurs 1.2.0' version.log
             ${self.packages.${system}.default}/bin/pypurs --help > help.log
             grep -q 'Usage:' help.log
             if ${self.packages.${system}.default}/bin/pypurs --from-corefn --output missing-corefn 2> err.log; then

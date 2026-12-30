@@ -470,8 +470,12 @@ secretValue = "from-ffi-target"
     assert.match(recovered.stderr, /\[pypurs\] stubs: 0 cached, 6 materialized/);
     assert.match(recovered.stderr, /\[pypurs\] cache: 6 hits, 0 misses, 0 stores/);
 
-    // 6. Repeat warm 1-file edit on pypurs-native when built.
-    if (fs.existsSync(nativeBin)) {
+    // 6. Repeat warm 1-file edit on pypurs-native when built at the same version.
+    if (
+      fs.existsSync(nativeBin) &&
+      execFileSync(nativeBin, ['--version'], { encoding: 'utf8' }).trim() ===
+        execFileSync('node', [jsBin, '--version'], { encoding: 'utf8' }).trim()
+    ) {
       fs.writeFileSync(mainPath, origMain.replace('"live"', '"live-native"'));
       const warmNative = runCli(['--main', 'Main', '--output', 'out', '--verbose'], dir, {}, true);
       assert.match(warmNative.stderr, /\[pypurs\] mu: 1 compiled, 5 cached \(6 total\)/);

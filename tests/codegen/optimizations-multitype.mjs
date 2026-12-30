@@ -144,7 +144,7 @@ main = do
     p1 = extractPair (opaque (Pair 42 (Some "ok")))
     p2 = extractPair (opaque (Pair 7 None))
   log ("lin=" <> show lin1 <> "," <> show linWrap <> " mod=" <> show m1 <> " mul=" <> show bigMul)
-  log ("thunk=" <> show (sRes == sRes) <> " f=" <> show fRes <> " pair=" <> p1 <> "/" <> p2)
+  log ("thunk=" <> show (sRes /= "" && sRes == opaque sRes) <> " f=" <> show fRes <> " pair=" <> p1 <> "/" <> p2)
   log
     ( "rec=" <> show outRec.a <> "," <> show outRec.b <> "," <> outRec.label <> ","
         <> show outRec.score <> "," <> show outRec.nested.count <> "," <> show outRec.nested.flag
