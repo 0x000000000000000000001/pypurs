@@ -220,6 +220,13 @@
       "main": "Test.Main"
     },
     {
+      "name": "argonaut-codecs",
+      "tier": 2,
+      "upstream": "https://github.com/purescript-contrib/purescript-argonaut-codecs.git",
+      "tag": "v9.1.0",
+      "main": "Test.Main"
+    },
+    {
       "name": "datetime",
       "tier": 3,
       "upstream": "https://github.com/purescript/purescript-datetime.git",

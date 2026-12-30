@@ -147,7 +147,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, CPython 3.13.18, Node 24
 
 ![Runtime comparison ratio vs purs JS on CPython 3.13: Python FFI (imp.), pypurs, and Python FFI (FP) (lower is better)](docs/assets/bench-runtime-ratio-js.svg?v=4d5b7cd0)
 
-<sub>Source table: [153 Python benchmarks](https://github.com/0x000000000000000000001/polypurs#python)<br>Related table: [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/polypurs#extended-results) (`Aff Operations` at `0.99x` /JS, `STArray Operations` at `0.45x` /JS)</sub>
+<sub>Source table: [153 Python benchmarks](https://github.com/0x000000000000000000001/polypurs#python)<br>Related tables: [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/polypurs#extended-results) (`Aff Operations` at `0.99x` /JS, `STArray Operations` at `0.45x` /JS) · [HTTP Server](https://github.com/0x000000000000000000001/polypurs#http-server-benchmark-results)</sub>
 
 ### Compilation
 

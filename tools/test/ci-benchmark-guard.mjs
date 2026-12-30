@@ -10,6 +10,8 @@
 //     TcoRecordOpt, zero `py_compile` syntax errors)
 //   - Emitted `.py` code-size guard (+2% warn / +5% fail when baseline codeSize is recorded)
 //   - 100% exact oracle validation across all 150 benchmarks via polypurs/bin/benchmark/validate.py
+//   - Incremental cache & early-cutoff checks (.mu-cache + .pypurs-cache): warm no-op (Release
+//     & --dev), single-file entry literal/structural edits, and shared utility early cutoff
 //
 // Layer 2 (universal ~50 ms C11 probe normalization + conditional Pass-2 ABBA):
 //   - Interleaves `polypurs/bin/ci/calibrator.mjs` (`cpu_alu` + `mem_alloc`) before & after
@@ -29,6 +31,7 @@ import {
   checkCompileGuardrails,
   detectPython,
   dirSizeBytes,
+  evaluateIncrementalChecks,
   formatSummaryMarkdown,
   loadBaseline,
   parseArgs,
@@ -119,13 +122,32 @@ pathlib.Path(${JSON.stringify(path.join(work, 'spago.yaml'))}).write_text(suite_
   return { work, entryModule };
 };
 
-const invokeCompiler = (compilerBin, work, entryModule, label, extraArgs) => {
+const compilerEnv = () => {
+  const env = { ...process.env };
+  delete env.PYPURS_DAEMON;
+  return env;
+};
+
+const invokeCompiler = (
+  compilerBin,
+  work,
+  entryModule,
+  label,
+  extraArgs,
+  { noCache = false } = {},
+) => {
   const isJsBin = compilerBin.endsWith('.js');
-  const fullArgs = ['--spago', '--no-cache', '--main', entryModule, ...extraArgs];
+  const fullArgs = [
+    '--spago',
+    ...(noCache ? ['--no-cache'] : []),
+    '--main',
+    entryModule,
+    ...extraArgs,
+  ];
   const res = runCmd(
     isJsBin ? process.execPath : compilerBin,
     isJsBin ? ['--stack-size=4096', compilerBin, ...fullArgs] : fullArgs,
-    { cwd: work, timeout: 180000 },
+    { cwd: work, timeout: 180000, env: compilerEnv() },
   );
   if (res.status !== 0) {
     throw new Error(
@@ -134,6 +156,165 @@ const invokeCompiler = (compilerBin, work, entryModule, label, extraArgs) => {
   }
   const parsed = parseCompileOutput(`${res.stderr}\n${res.stdout}`);
   return { parsed, wallMs: res.wallMs };
+};
+
+const resolveBenchSourcePath = (work) => {
+  const candidates = [
+    path.join(work, 'src', 'Bench.purs'),
+    path.join(work, 'src', 'common', 'Bench.purs'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+};
+
+const editAppWipLiteral = (src) => {
+  const target = 'Preparing benchmark fixtures outside the measured actions...';
+  if (src.includes(target)) {
+    return src.replace(target, 'Preparing benchmark fixtures [inc-guard]...');
+  }
+  const replaced = src.replace(/log "([^"\\\n]+)"/, 'log "$1 [inc-guard]"');
+  if (replaced === src) {
+    throw new Error('Could not find a string literal to edit in AppWip.purs');
+  }
+  return replaced;
+};
+
+const editBenchRunBenchLiteral = (src) => {
+  const marker = 'Batch iterations: ';
+  if (src.includes(marker)) {
+    return src.replace(marker, 'Batch iterations [inc-guard]: ');
+  }
+  const runBenchIdx = src.indexOf('runBench ::');
+  if (runBenchIdx >= 0) {
+    const head = src.slice(0, runBenchIdx);
+    const tail = src.slice(runBenchIdx);
+    const replacedTail = tail.replace(/"([^"\\\n]+)"/, '"$1 [inc-guard]"');
+    if (replacedTail !== tail) return head + replacedTail;
+  }
+  throw new Error('Could not find a string literal to edit in Bench.purs runBench');
+};
+
+const summarizeIncrementalRun = (run) => {
+  if (!run) return null;
+  const p = run.parsed ?? run;
+  const modules = Array.isArray(p.profile?.modules) ? p.profile.modules : null;
+  const optimizedModules = modules
+    ? modules.filter((m) => m && m.source === 'optimized').length
+    : null;
+  return {
+    backendTotalMs: p.backendTotalMs ?? null,
+    frontendMs: p.frontendMs ?? null,
+    optEmitMs: p.optEmitMs ?? null,
+    wallMs: Number.isFinite(run.wallMs) ? Math.round(run.wallMs) : null,
+    muCompiled: p.muCompiled ?? null,
+    muCached: p.muCached ?? null,
+    muTotal: p.muTotal ?? null,
+    cacheHits: p.cacheHits ?? null,
+    cacheMisses: p.cacheMisses ?? null,
+    cacheStores: p.cacheStores ?? null,
+    optimizedModules,
+  };
+};
+
+const runIncrementalChecks = ({ compilerBin, work, entryModule, runDev, opts }) => {
+  const appWipPath = path.join(work, 'src', `${entryModule}.purs`);
+  if (!fs.existsSync(appWipPath)) {
+    throw new Error(`Missing entry source for incremental checks: ${appWipPath}`);
+  }
+  const benchPath = resolveBenchSourcePath(work);
+  if (!benchPath) {
+    throw new Error(
+      `Missing Bench.purs for incremental checks under ${path.join(work, 'src')} or ${path.join(work, 'src/common')}`,
+    );
+  }
+  const origAppWip = fs.readFileSync(appWipPath, 'utf8');
+  const origBench = fs.readFileSync(benchPath, 'utf8');
+
+  // Run warm no-op checks before mutating any source files.
+  const warmNoop = invokeCompiler(
+    compilerBin,
+    work,
+    entryModule,
+    'warm-noop',
+    ['--profile-build', '--output', 'output'],
+    { noCache: false },
+  );
+  const devWarmNoop = runDev
+    ? invokeCompiler(
+        compilerBin,
+        work,
+        entryModule,
+        'dev-warm-noop',
+        ['--dev', '--profile-build', '--output', 'output-dev'],
+        { noCache: false },
+      )
+    : null;
+
+  let entryLiteral = null;
+  let entryStructural = null;
+  let sharedUtility = null;
+  try {
+    fs.writeFileSync(appWipPath, editAppWipLiteral(origAppWip));
+    entryLiteral = invokeCompiler(
+      compilerBin,
+      work,
+      entryModule,
+      'inc-entry-literal',
+      ['--profile-build', '--output', 'output'],
+      { noCache: false },
+    );
+
+    const structuralAppWip = `${origAppWip.trimEnd()}\n\nincGuardMarker :: Int\nincGuardMarker = 42\n`;
+    fs.writeFileSync(appWipPath, structuralAppWip);
+    entryStructural = invokeCompiler(
+      compilerBin,
+      work,
+      entryModule,
+      'inc-entry-structural',
+      ['--profile-build', '--output', 'output'],
+      { noCache: false },
+    );
+
+    // Keep AppWip.purs unchanged from entryStructural so only Bench.purs changes here.
+    fs.writeFileSync(benchPath, editBenchRunBenchLiteral(origBench));
+    sharedUtility = invokeCompiler(
+      compilerBin,
+      work,
+      entryModule,
+      'inc-shared-utility',
+      ['--profile-build', '--output', 'output'],
+      { noCache: false },
+    );
+  } finally {
+    fs.writeFileSync(appWipPath, origAppWip);
+    fs.writeFileSync(benchPath, origBench);
+  }
+
+  const evaluated = evaluateIncrementalChecks({
+    warmNoop,
+    entryLiteral,
+    entryStructural,
+    sharedUtility,
+    devWarmNoop,
+    opts,
+  });
+
+  return {
+    ok: evaluated.ok,
+    caps: {
+      maxWarmNoopMs: opts.maxWarmNoopMs,
+      maxIncSingleMs: opts.maxIncSingleMs,
+      maxIncSharedMs: opts.maxIncSharedMs,
+    },
+    scenarios: {
+      warmNoop: summarizeIncrementalRun(warmNoop),
+      entryLiteral: summarizeIncrementalRun(entryLiteral),
+      entryStructural: summarizeIncrementalRun(entryStructural),
+      sharedUtility: summarizeIncrementalRun(sharedUtility),
+      devWarmNoop: summarizeIncrementalRun(devWarmNoop),
+    },
+    checks: evaluated.checks,
+    failures: evaluated.failures,
+  };
 };
 
 const runAndValidateBenchmarks = (work, polypursDir, pyExe, entryModule, outDirName = 'output') => {
@@ -265,10 +446,15 @@ const main = async () => {
   const { work, entryModule } = prepareWorkspace(opts.polypurs, opts.libRoot, pyExe);
 
   try {
-    const measureCompile = (label, extraArgs) => {
+    const measureCompile = (label, extraArgs, cleanDir = null) => {
       const m = measureInterleaved(
         () => {
-          const out = invokeCompiler(opts.bin, work, entryModule, label, extraArgs);
+          if (cleanDir) {
+            fs.rmSync(path.join(work, cleanDir), { recursive: true, force: true });
+          }
+          const out = invokeCompiler(opts.bin, work, entryModule, label, extraArgs, {
+            noCache: false,
+          });
           const elapsedMs = out.parsed.backendTotalMs ?? out.wallMs;
           return { elapsedMs, payload: out };
         },
@@ -285,12 +471,16 @@ const main = async () => {
       parsed: rel,
       wallMs: relWallMs,
       interleaved: relInterleaved,
-    } = measureCompile('Release', ['--profile-build', '--output', 'output']);
+    } = measureCompile('Release', ['--profile-build', '--output', 'output'], 'output');
     const {
       parsed: dev,
       wallMs: devWallMs,
       interleaved: devInterleaved,
-    } = measureCompile('--dev', ['--dev', '--profile-build', '--output', 'output-dev']);
+    } = measureCompile(
+      '--dev',
+      ['--dev', '--profile-build', '--output', 'output-dev'],
+      'output-dev',
+    );
 
     const codeSize = {
       releaseBytes: dirSizeBytes(path.join(work, 'output'), '.py'),
@@ -376,17 +566,25 @@ const main = async () => {
         () =>
           runPairedAB(
             () => {
-              const r = invokeCompiler(opts.baseCompiler, work, entryModule, 'base-Release', [
-                '--output',
-                'output-ab-base',
-              ]);
+              const r = invokeCompiler(
+                opts.baseCompiler,
+                work,
+                entryModule,
+                'base-Release',
+                ['--output', 'output-ab-base'],
+                { noCache: true },
+              );
               return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
             },
             () => {
-              const r = invokeCompiler(opts.bin, work, entryModule, 'head-Release', [
-                '--output',
-                'output-ab-head',
-              ]);
+              const r = invokeCompiler(
+                opts.bin,
+                work,
+                entryModule,
+                'head-Release',
+                ['--output', 'output-ab-head'],
+                { noCache: true },
+              );
               return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
             },
             { pairs: opts.abPairs, warmupPairs: opts.abWarmupPairs },
@@ -419,19 +617,25 @@ const main = async () => {
         () =>
           runPairedAB(
             () => {
-              const r = invokeCompiler(opts.baseCompiler, work, entryModule, 'base-dev', [
-                '--dev',
-                '--output',
-                'output-ab-dev-base',
-              ]);
+              const r = invokeCompiler(
+                opts.baseCompiler,
+                work,
+                entryModule,
+                'base-dev',
+                ['--dev', '--output', 'output-ab-dev-base'],
+                { noCache: true },
+              );
               return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
             },
             () => {
-              const r = invokeCompiler(opts.bin, work, entryModule, 'head-dev', [
-                '--dev',
-                '--output',
-                'output-ab-dev-head',
-              ]);
+              const r = invokeCompiler(
+                opts.bin,
+                work,
+                entryModule,
+                'head-dev',
+                ['--dev', '--output', 'output-ab-dev-head'],
+                { noCache: true },
+              );
               return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
             },
             { pairs: opts.abPairs, warmupPairs: opts.abWarmupPairs },
@@ -462,10 +666,14 @@ const main = async () => {
         baseline.calibrated.runtimeNorm,
         rawDelta,
         () => {
-          invokeCompiler(opts.baseCompiler, work, entryModule, 'base-Release', [
-            '--output',
-            'output-ab-rt-base',
-          ]);
+          invokeCompiler(
+            opts.baseCompiler,
+            work,
+            entryModule,
+            'base-Release',
+            ['--output', 'output-ab-rt-base'],
+            { noCache: true },
+          );
           return runPairedAB(
             () => {
               const v = runAndValidateBenchmarks(
@@ -489,6 +697,19 @@ const main = async () => {
       recordEvaluation(ev, failures, warnings);
     }
 
+    console.log('Running incremental cache & early-cutoff checks...');
+    const incremental = runIncrementalChecks({
+      compilerBin: opts.bin,
+      work,
+      entryModule,
+      runDev: Boolean(dev),
+      opts,
+    });
+    for (const check of incremental.checks) {
+      console.log(`  [${check.ok ? 'PASS' : 'FAIL'}] incremental/${check.name}: ${check.detail}`);
+    }
+    failures.push(...incremental.failures);
+
     const summaryMd = formatSummaryMarkdown({
       opts,
       cal,
@@ -507,6 +728,7 @@ const main = async () => {
       evaluations,
       abResults,
       slowestModules,
+      incremental,
       failures,
       warnings,
       entryModule,
@@ -525,6 +747,7 @@ const main = async () => {
         },
         sentinels,
         runtime: { ...runtime, interleaved: runtimeInterleaved },
+        incremental,
         evaluations,
         abResults,
         failures,

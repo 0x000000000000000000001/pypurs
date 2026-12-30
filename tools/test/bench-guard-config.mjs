@@ -67,6 +67,9 @@ export const parseArgs = (argv, rootDir) => {
     maxCompileReleaseMs: 90000,
     maxCompileDevMs: 60000,
     maxSingleModuleMs: 15000,
+    maxWarmNoopMs: 10000,
+    maxIncSingleMs: 15000,
+    maxIncSharedMs: 20000,
     totalMultiplier: 3.5,
     caseMultiplier: 5.0,
     caseMinBaselineUs: 200,
@@ -169,16 +172,252 @@ export const parseCompileOutput = (raw) => {
   const totalMatch = raw.match(/^\[pypurs\] backend total: (\d+) ms$/m);
   const feMatch = raw.match(/^\[pypurs\] mu frontend: (\d+) ms$/m);
   const optMatch = raw.match(/^\[pypurs\] optimize \+ emit: (\d+) ms$/m);
-  const muMatch = raw.match(/^\[pypurs\] mu: (\d+) compiled, \d+ cached \((\d+) total\)/m);
+  const muMatch = raw.match(/^\[pypurs\] mu: (\d+) compiled, (\d+) cached \((\d+) total\)/m);
+  const cacheMatch = raw.match(/^\[pypurs\] cache: (\d+) hits, (\d+) misses, (\d+) stores/m);
   const profMatch = raw.match(/^\[pypurs\] build-profile: (\{.+\})$/m);
   const rewriteWarnings = (raw.match(/rewrite limit/gi) || []).length;
+  const muTotal = muMatch ? Number(muMatch[3]) : null;
   return {
     backendTotalMs: totalMatch ? Number(totalMatch[1]) : null,
     frontendMs: feMatch ? Number(feMatch[1]) : null,
     optEmitMs: optMatch ? Number(optMatch[1]) : null,
-    modulesTotal: muMatch ? Number(muMatch[2]) : null,
+    modulesTotal: muTotal,
+    muCompiled: muMatch ? Number(muMatch[1]) : null,
+    muCached: muMatch ? Number(muMatch[2]) : null,
+    muTotal,
+    cacheHits: cacheMatch ? Number(cacheMatch[1]) : null,
+    cacheMisses: cacheMatch ? Number(cacheMatch[2]) : null,
+    cacheStores: cacheMatch ? Number(cacheMatch[3]) : null,
     profile: profMatch ? JSON.parse(profMatch[1]) : null,
     rewriteWarnings,
+  };
+};
+
+export const DEFAULT_INCREMENTAL_CAPS = {
+  maxWarmNoopMs: 10000,
+  maxIncSingleMs: 15000,
+  maxIncSharedMs: 20000,
+};
+
+const isNonNegInt = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isPosInt = (v) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+
+const unpackScenario = (scenario) => {
+  if (!scenario || typeof scenario !== 'object') return null;
+  if (scenario.parsed && typeof scenario.parsed === 'object') {
+    return { ...scenario.parsed, wallMs: scenario.wallMs ?? scenario.parsed.wallMs ?? null };
+  }
+  return scenario;
+};
+
+const scenarioElapsedMs = (sc) => {
+  if (typeof sc.wallMs === 'number' && Number.isFinite(sc.wallMs)) return sc.wallMs;
+  if (typeof sc.backendTotalMs === 'number' && Number.isFinite(sc.backendTotalMs)) {
+    return sc.backendTotalMs;
+  }
+  return null;
+};
+
+// Pure evaluator for incremental build cache & early-cutoff checks.
+// Layer 1 enforces deterministic mu/cache/profile invariants; Layer 2 enforces generous
+// wall-clock anti-explosion caps.
+// Note on Release Purlog.Demand: pure re-export/dead modules (such as Prelude) are counted
+// in `muTotal` but pruned before backend caching, so `cacheHits + cacheMisses` equals the
+// active backend module count (`warmNoop.cacheHits + warmNoop.cacheMisses <= muTotal`).
+// When `warmNoop` supplies an active cache total for the same `muTotal`, single-file entry
+// edits compare `cacheHits` against `activeTotal - 1` (which equals `muTotal - 1` whenever
+// no modules are pruned, and falls back to `muTotal - 1` when `warmNoop` is omitted).
+export const evaluateIncrementalChecks = ({
+  warmNoop = null,
+  entryLiteral = null,
+  entryStructural = null,
+  sharedUtility = null,
+  devWarmNoop = null,
+  opts = {},
+} = {}) => {
+  const maxWarmNoopMs = opts.maxWarmNoopMs ?? DEFAULT_INCREMENTAL_CAPS.maxWarmNoopMs;
+  const maxIncSingleMs = opts.maxIncSingleMs ?? DEFAULT_INCREMENTAL_CAPS.maxIncSingleMs;
+  const maxIncSharedMs = opts.maxIncSharedMs ?? DEFAULT_INCREMENTAL_CAPS.maxIncSharedMs;
+  const failures = [];
+  const checks = [];
+
+  const recordCheck = (name, sc, elapsedMs, capMs, reasons, extra = {}) => {
+    failures.push(...reasons);
+    const muSummary =
+      sc.muCompiled != null || sc.muTotal != null
+        ? `mu=${sc.muCompiled ?? '?'}c/${sc.muCached ?? '?'}h (${sc.muTotal ?? '?'})`
+        : 'mu=n/a';
+    const cacheSummary =
+      sc.cacheHits != null || sc.cacheMisses != null || sc.cacheStores != null
+        ? `cache=${sc.cacheHits ?? '?'}h/${sc.cacheMisses ?? '?'}m/${sc.cacheStores ?? '?'}s`
+        : 'cache=n/a';
+    const timeSummary = elapsedMs != null ? `${Math.round(elapsedMs)} ms (cap ${capMs} ms)` : 'n/a';
+    const ok = reasons.length === 0;
+    checks.push({
+      name,
+      ok,
+      detail: ok ? `${muSummary}, ${cacheSummary}, ${timeSummary}` : reasons.join('; '),
+      elapsedMs,
+      capMs,
+      muCompiled: sc.muCompiled ?? null,
+      muCached: sc.muCached ?? null,
+      muTotal: sc.muTotal ?? null,
+      cacheHits: sc.cacheHits ?? null,
+      cacheMisses: sc.cacheMisses ?? null,
+      cacheStores: sc.cacheStores ?? null,
+      ...extra,
+    });
+  };
+
+  const warm = unpackScenario(warmNoop);
+  if (warm) {
+    const reasons = [];
+    if (!isPosInt(warm.muTotal)) {
+      reasons.push(`Layer 1 incremental/warmNoop: missing/invalid muTotal (${warm.muTotal})`);
+    }
+    if (warm.muCompiled !== 0) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected muCompiled === 0, got ${warm.muCompiled}`,
+      );
+    }
+    if (isPosInt(warm.muTotal) && warm.muCached !== warm.muTotal) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected muCached === muTotal (${warm.muTotal}), got ${warm.muCached}`,
+      );
+    }
+    if (warm.cacheMisses !== 0) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected cacheMisses === 0, got ${warm.cacheMisses}`,
+      );
+    }
+    if (warm.cacheStores !== 0) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected cacheStores === 0, got ${warm.cacheStores}`,
+      );
+    }
+    if (
+      warm.cacheHits !== undefined &&
+      (!isPosInt(warm.cacheHits) || (isPosInt(warm.muTotal) && warm.cacheHits > warm.muTotal))
+    ) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected cacheHits in 1..${warm.muTotal}, got ${warm.cacheHits}`,
+      );
+    }
+    const optimizedModules = Array.isArray(warm.profile?.modules)
+      ? warm.profile.modules.filter((m) => m && m.source === 'optimized').length
+      : null;
+    if (optimizedModules !== null && optimizedModules !== 0) {
+      reasons.push(
+        `Layer 1 incremental/warmNoop: expected 0 modules with source === "optimized", got ${optimizedModules}`,
+      );
+    }
+    const elapsedMs = scenarioElapsedMs(warm);
+    if (elapsedMs != null && elapsedMs > maxWarmNoopMs) {
+      reasons.push(
+        `Layer 2 incremental/warmNoop: wall time ${Math.round(elapsedMs)} ms > ${maxWarmNoopMs} ms cap`,
+      );
+    }
+    recordCheck('warmNoop', warm, elapsedMs, maxWarmNoopMs, reasons, { optimizedModules });
+  }
+
+  const warmActiveTotal =
+    warm && isPosInt(warm.cacheHits) && isNonNegInt(warm.cacheMisses)
+      ? warm.cacheHits + warm.cacheMisses
+      : null;
+
+  const checkSingleEntryEdit = (name, rawScenario) => {
+    const sc = unpackScenario(rawScenario);
+    if (!sc) return;
+    const reasons = [];
+    if (!isPosInt(sc.muTotal)) {
+      reasons.push(`Layer 1 incremental/${name}: missing/invalid muTotal (${sc.muTotal})`);
+    }
+    if (sc.muCompiled !== 1) {
+      reasons.push(`Layer 1 incremental/${name}: expected muCompiled === 1, got ${sc.muCompiled}`);
+    }
+    if (sc.cacheMisses !== 1) {
+      reasons.push(
+        `Layer 1 incremental/${name}: expected cacheMisses === 1, got ${sc.cacheMisses}`,
+      );
+    }
+    const expectedCacheTotal =
+      warmActiveTotal != null && warm?.muTotal === sc.muTotal ? warmActiveTotal : sc.muTotal;
+    if (isPosInt(expectedCacheTotal)) {
+      const expectedHits = expectedCacheTotal - 1;
+      if (sc.cacheHits !== expectedHits) {
+        reasons.push(
+          `Layer 1 incremental/${name}: expected cacheHits === ${expectedHits} (active total ${expectedCacheTotal} - 1), got ${sc.cacheHits}`,
+        );
+      }
+    } else if (!isNonNegInt(sc.cacheHits)) {
+      reasons.push(`Layer 1 incremental/${name}: missing/invalid cacheHits (${sc.cacheHits})`);
+    }
+    const elapsedMs = scenarioElapsedMs(sc);
+    if (elapsedMs != null && elapsedMs > maxIncSingleMs) {
+      reasons.push(
+        `Layer 2 incremental/${name}: wall time ${Math.round(elapsedMs)} ms > ${maxIncSingleMs} ms cap`,
+      );
+    }
+    recordCheck(name, sc, elapsedMs, maxIncSingleMs, reasons);
+  };
+
+  checkSingleEntryEdit('entryLiteral', entryLiteral);
+  checkSingleEntryEdit('entryStructural', entryStructural);
+
+  const shared = unpackScenario(sharedUtility);
+  if (shared) {
+    const reasons = [];
+    if (shared.muTotal !== undefined && !isPosInt(shared.muTotal)) {
+      reasons.push(`Layer 1 incremental/sharedUtility: invalid muTotal (${shared.muTotal})`);
+    }
+    if (shared.muCompiled !== 1) {
+      reasons.push(
+        `Layer 1 incremental/sharedUtility: expected muCompiled === 1, got ${shared.muCompiled}`,
+      );
+    }
+    if (!isPosInt(shared.cacheMisses) || shared.cacheMisses > 3) {
+      reasons.push(
+        `Layer 1 incremental/sharedUtility: expected 1 <= cacheMisses <= 3, got ${shared.cacheMisses}`,
+      );
+    }
+    const elapsedMs = scenarioElapsedMs(shared);
+    if (elapsedMs != null && elapsedMs > maxIncSharedMs) {
+      reasons.push(
+        `Layer 2 incremental/sharedUtility: wall time ${Math.round(elapsedMs)} ms > ${maxIncSharedMs} ms cap`,
+      );
+    }
+    recordCheck('sharedUtility', shared, elapsedMs, maxIncSharedMs, reasons);
+  }
+
+  const devWarm = unpackScenario(devWarmNoop);
+  if (devWarm) {
+    const reasons = [];
+    if (devWarm.muTotal !== undefined && !isPosInt(devWarm.muTotal)) {
+      reasons.push(`Layer 1 incremental/devWarmNoop: invalid muTotal (${devWarm.muTotal})`);
+    }
+    if (devWarm.muCompiled !== 0) {
+      reasons.push(
+        `Layer 1 incremental/devWarmNoop: expected muCompiled === 0, got ${devWarm.muCompiled}`,
+      );
+    }
+    if (devWarm.cacheMisses !== 0) {
+      reasons.push(
+        `Layer 1 incremental/devWarmNoop: expected cacheMisses === 0, got ${devWarm.cacheMisses}`,
+      );
+    }
+    const elapsedMs = scenarioElapsedMs(devWarm);
+    if (elapsedMs != null && elapsedMs > maxWarmNoopMs) {
+      reasons.push(
+        `Layer 2 incremental/devWarmNoop: wall time ${Math.round(elapsedMs)} ms > ${maxWarmNoopMs} ms cap`,
+      );
+    }
+    recordCheck('devWarmNoop', devWarm, elapsedMs, maxWarmNoopMs, reasons);
+  }
+
+  return {
+    ok: failures.length === 0,
+    failures,
+    checks,
   };
 };
 
@@ -305,7 +544,7 @@ const formatNorm = (m) =>
 export const formatSummaryMarkdown = (ctx) => {
   const { opts, cal, probe, rel, relWallMs, relInterleaved, dev, devWallMs, devInterleaved } = ctx;
   const { baseline, runtime, runtimeInterleaved, codeSize, caps, evaluations, abResults } = ctx;
-  const { slowestModules, failures, warnings, entryModule = 'AppWip' } = ctx;
+  const { slowestModules, failures, warnings, incremental, entryModule = 'AppWip' } = ctx;
   const nTotal = baseline.allLabels.length;
   const pct = (actual, base) => (base > 0 ? `${(actual / (base * cal.scale)).toFixed(2)}x` : 'n/a');
   const probeLine = probe
@@ -352,6 +591,27 @@ export const formatSummaryMarkdown = (ctx) => {
             ([k, r]) =>
               `| \`${k}\` | ${r.pairs} | ${r.baseMedianMs.toFixed(2)} ms | ${r.headMedianMs.toFixed(2)} ms | ${r.pairedMedianRatio.toFixed(4)}x | ${r.deltaMs >= 0 ? '+' : ''}${r.deltaMs.toFixed(2)} ms |`,
           ),
+          '',
+        ]
+      : []),
+    ...(incremental && Array.isArray(incremental.checks) && incremental.checks.length > 0
+      ? [
+          '### Incremental Cache & Early-Cutoff Checks',
+          '| Scenario | Status | `mu` (compiled / cached) | Cache (hits / misses / stores) | Wall clock | Cap |',
+          '|---|---|---:|---:|---:|---:|',
+          ...incremental.checks.map((c) => {
+            const muCell =
+              c.muCompiled != null && c.muTotal != null
+                ? `${c.muCompiled} / ${c.muCached ?? c.muTotal - c.muCompiled} (${c.muTotal})`
+                : 'n/a';
+            const cacheCell =
+              c.cacheHits != null || c.cacheMisses != null || c.cacheStores != null
+                ? `${c.cacheHits ?? 'n/a'} / ${c.cacheMisses ?? 'n/a'} / ${c.cacheStores ?? 'n/a'}`
+                : 'n/a';
+            const wallCell = c.elapsedMs != null ? `${Math.round(c.elapsedMs)} ms` : 'n/a';
+            const capCell = c.capMs != null ? `${c.capMs} ms` : 'n/a';
+            return `| \`${c.name}\` | **${c.ok ? 'PASS' : 'FAIL'}** | ${muCell} | ${cacheCell} | ${wallCell} | ${capCell} |`;
+          }),
           '',
         ]
       : []),

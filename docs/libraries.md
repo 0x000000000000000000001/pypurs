@@ -2,7 +2,7 @@
 
 Pure PureScript libraries (libraries containing only `.purs` files and no `.js` FFI) work straight from the PureScript Registry with zero changes.
 
-Libraries that include JavaScript FFI use their corresponding `pypurs-*` port under `workspace.extraPackages` in `spago.yaml`. Every core port runs strictly on the Python 3.12+ standard library (zero PyPI dependencies), including `aff` (`asyncio`), `uuid` (`uuid`), `argonaut-core` (`json`), `js-bigints` (`int`), and `node-*` (`http.server`, `os`, `pathlib`, `subprocess`).
+Libraries that include JavaScript FFI use their corresponding `pypurs-*` port under `workspace.extraPackages` in `spago.yaml`. Every core port runs strictly on the Python 3.12+ standard library (zero PyPI dependencies), including `aff` (`asyncio`), `uuid` (`uuid`), `argonaut-core` (`json`), `js-bigints` (`int`), and `node-*` (`asyncio`, `os`, `pathlib`, `subprocess`).
 
 Every port repository tracks upstream PureScript Registry `77.10.1` on its `upstream` remote and adds idiomatic Python 3.12+ `.py` companion modules alongside the original `.purs` and `.js` sources.
 
