@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Two-layer CI benchmark & compile-time guardrail powered by pinned polypurs.
+// Two-layer CI benchmark & compile-time guardrail powered by pinned polypurs
+// and the shared universal calibrator (`polypurs/bin/ci/calibrator.mjs`).
 //
 // Layer 1 (deterministic, zero timing noise, blocking):
 //   - Zero-purs compilation of polypurs full suite (AppWip, 150 benchmarks) in Release and --dev
@@ -7,24 +8,27 @@
 //     0 rewrite-limit warnings in stderr, >= 200 emitted modules
 //   - Structural codegen sentinels on hot emitted modules (TCO loop, ThunkFusion,
 //     TcoRecordOpt, zero `py_compile` syntax errors)
+//   - Emitted `.py` code-size guard (+2% warn / +5% fail when baseline codeSize is recorded)
 //   - 100% exact oracle validation across all 150 benchmarks via polypurs/bin/benchmark/validate.py
 //
-// Layer 2 (runner-calibrated anti-explosion caps, blocking):
-//   - Pure Python micro-calibration loop (M4 Pro CPython 3.13 reference = 50.1 ms)
-//   - Compile-time ceiling (Release <= 90s, --dev <= 60s, single-module <= 15s)
-//   - Runtime total ceiling (150 total <= 3.5x calibrated M4 Pro baseline)
-//   - Per-benchmark explosion guard (for baseline >= 200 us: <= 5.0x calibrated baseline
-//     AND delta <= 3000 us over calibrated baseline).
+// Layer 2 (universal ~50 ms C11 probe normalization + conditional Pass-2 ABBA):
+//   - Interleaves `polypurs/bin/ci/calibrator.mjs` (`cpu_alu` + `mem_alloc`) before & after
+//     Release compile, --dev compile, and AppWip runtime execution.
+//   - Enforces unified thresholds (+5% warn, +10% runtime / +15% compile fail) when a
+//     calibrated baseline exists, with safe fallback ceilings for legacy baseline JSONs.
+//   - Optional `--base-compiler <path> --ab-on-alert` escalates Pass-1 alerts into paired
+//     interleaved ABBA (+5% blocking gate; zero overhead when Pass-1 is green).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   M4_PRO_CAL_MS,
   canonicalLabel,
   checkCodegenSentinels,
   checkCompileGuardrails,
   detectPython,
+  dirSizeBytes,
   formatSummaryMarkdown,
   loadBaseline,
   parseArgs,
@@ -115,8 +119,25 @@ pathlib.Path(${JSON.stringify(path.join(work, 'spago.yaml'))}).write_text(suite_
   return { work, entryModule };
 };
 
-const runAndValidateBenchmarks = (work, polypursDir, pyExe, entryModule) => {
-  const execRes = runCmd(pyExe, ['-B', path.join(work, `output/${entryModule}/main.py`)], {
+const invokeCompiler = (compilerBin, work, entryModule, label, extraArgs) => {
+  const isJsBin = compilerBin.endsWith('.js');
+  const fullArgs = ['--spago', '--no-cache', '--main', entryModule, ...extraArgs];
+  const res = runCmd(
+    isJsBin ? process.execPath : compilerBin,
+    isJsBin ? ['--stack-size=4096', compilerBin, ...fullArgs] : fullArgs,
+    { cwd: work, timeout: 180000 },
+  );
+  if (res.status !== 0) {
+    throw new Error(
+      `${entryModule} ${label} compile failed (${res.status}):\n${res.stderr.slice(-2000)}`,
+    );
+  }
+  const parsed = parseCompileOutput(`${res.stderr}\n${res.stdout}`);
+  return { parsed, wallMs: res.wallMs };
+};
+
+const runAndValidateBenchmarks = (work, polypursDir, pyExe, entryModule, outDirName = 'output') => {
+  const execRes = runCmd(pyExe, ['-B', path.join(work, `${outDirName}/${entryModule}/main.py`)], {
     cwd: work,
     timeout: 240000,
   });
@@ -162,7 +183,7 @@ const evaluateRuntimeGuardrails = (validated, baseline, cal, opts, failures) => 
     `Runtime (${allLabels.length}/${nTotal} oracles PASS): total=${totalMs.toFixed(2)} ms (cap ${totalCapMs.toFixed(0)} ms)`,
   );
 
-  if (!Number.isFinite(totalMs) || totalMs > totalCapMs) {
+  if (!baseline.calibrated && (!Number.isFinite(totalMs) || totalMs > totalCapMs)) {
     failures.push(
       `Layer 2 runtime: ${nTotal} total ${totalMs.toFixed(2)} ms > ${totalCapMs.toFixed(0)} ms cap (calibrated baseline ${(baseline.totalMs * cal.scale).toFixed(1)} ms)`,
     );
@@ -171,7 +192,7 @@ const evaluateRuntimeGuardrails = (validated, baseline, cal, opts, failures) => 
   const rows = allLabels.map((label, i) => ({
     label,
     actualUs: allTimesUs[i],
-    baseUs: baseline.caseMap.get(label),
+    baseUs: baseline.caseMap.get(label) ?? allTimesUs[i],
   }));
 
   for (const r of rows) {
@@ -195,58 +216,89 @@ const evaluateRuntimeGuardrails = (validated, baseline, cal, opts, failures) => 
     .slice(0, 6);
 
   return {
-    runtime: { totalMs, topSlowest, topRatios },
+    runtime: { totalMs, labels: allLabels, times_us: allTimesUs, topSlowest, topRatios },
     caps: { totalCapMs },
   };
 };
 
-const main = () => {
+const stripPayload = (interleaved) => {
+  const { payload: _ignored, ...rest } = interleaved;
+  return rest;
+};
+
+const recordEvaluation = (ev, failures, warnings) => {
+  if (ev.status === 'fail') failures.push(`${ev.name}: ${ev.reason}`);
+  else if (ev.status === 'warn') warnings.push(`${ev.name}: ${ev.reason}`);
+};
+
+const main = async () => {
   const opts = parseArgs(process.argv.slice(2), rootDir);
   if (!fs.existsSync(opts.bin)) throw new Error(`Missing pypurs binary: ${opts.bin}`);
+  if (opts.baseCompiler && !fs.existsSync(opts.baseCompiler)) {
+    throw new Error(`Missing --base-compiler binary: ${opts.baseCompiler}`);
+  }
   const pyExe = detectPython(opts.python);
+
+  const calibratorPath = path.join(opts.polypurs, 'bin/ci/calibrator.mjs');
+  if (!fs.existsSync(calibratorPath)) {
+    throw new Error(`Missing universal calibrator: ${calibratorPath}`);
+  }
+  const { runUniversalProbe, measureInterleaved, runPairedAB, evaluateMetric, DEFAULT_THRESHOLDS } =
+    await import(pathToFileURL(calibratorPath).href);
 
   const failures = [];
   const warnings = [];
+  const evaluations = [];
+  const abResults = {};
+
+  const probe = runUniversalProbe({ rounds: 1, cacheDir: opts.probeCacheDir });
+  console.log(
+    `Universal probe (${probe.kind}): cpu=${probe.cpu_ms} ms, mem=${probe.mem_ms} ms, composite=${probe.composite_ms} ms`,
+  );
+
   const cal = calibrateRunner(pyExe);
   console.log(
-    `Runner calibration (${pyExe}): ${cal.calMs.toFixed(1)} ms (M4 Pro ref ${M4_PRO_CAL_MS} ms, scale=${cal.scale.toFixed(2)}x)`,
+    `Legacy Python calibration (${pyExe}): ${cal.calMs.toFixed(1)} ms (M4 Pro ref ${M4_PRO_CAL_MS} ms, scale=${cal.scale.toFixed(2)}x)`,
   );
 
   const baseline = loadBaseline(opts.polypurs, opts.baseline);
   const { work, entryModule } = prepareWorkspace(opts.polypurs, opts.libRoot, pyExe);
 
   try {
-    const isJsBin = opts.bin.endsWith('.js');
-    const compileMode = (label, extraArgs) => {
-      const fullArgs = ['--spago', '--no-cache', '--main', entryModule, ...extraArgs];
-      const res = runCmd(
-        isJsBin ? process.execPath : opts.bin,
-        isJsBin ? ['--stack-size=4096', opts.bin, ...fullArgs] : fullArgs,
-        { cwd: work, timeout: 180000 },
+    const measureCompile = (label, extraArgs) => {
+      const m = measureInterleaved(
+        () => {
+          const out = invokeCompiler(opts.bin, work, entryModule, label, extraArgs);
+          const elapsedMs = out.parsed.backendTotalMs ?? out.wallMs;
+          return { elapsedMs, payload: out };
+        },
+        { profile: 'composite', rounds: 1, warmup: 0, cacheDir: opts.probeCacheDir },
       );
-      if (res.status !== 0) {
-        throw new Error(
-          `${entryModule} ${label} compile failed (${res.status}):\n${res.stderr.slice(-2000)}`,
-        );
-      }
-      const parsed = parseCompileOutput(`${res.stderr}\n${res.stdout}`);
+      const { parsed, wallMs } = m.payload;
       console.log(
-        `Compile ${label.padEnd(7)} (${entryModule}, ${parsed.modulesTotal} mods): backend=${parsed.backendTotalMs} ms (mu=${parsed.frontendMs} ms, opt+emit=${parsed.optEmitMs} ms, wall=${Math.round(res.wallMs)} ms)`,
+        `Compile ${label.padEnd(7)} (${entryModule}, ${parsed.modulesTotal} mods): backend=${parsed.backendTotalMs} ms (mu=${parsed.frontendMs} ms, opt+emit=${parsed.optEmitMs} ms, wall=${Math.round(wallMs)} ms, norm=${m.normMedianRatio.toFixed(2)}x)`,
       );
-      return { parsed, wallMs: res.wallMs };
+      return { parsed, wallMs, interleaved: stripPayload(m) };
     };
 
-    const { parsed: rel, wallMs: relWallMs } = compileMode('Release', [
-      '--profile-build',
-      '--output',
-      'output',
-    ]);
-    const { parsed: dev, wallMs: devWallMs } = compileMode('--dev', [
-      '--dev',
-      '--profile-build',
-      '--output',
-      'output-dev',
-    ]);
+    const {
+      parsed: rel,
+      wallMs: relWallMs,
+      interleaved: relInterleaved,
+    } = measureCompile('Release', ['--profile-build', '--output', 'output']);
+    const {
+      parsed: dev,
+      wallMs: devWallMs,
+      interleaved: devInterleaved,
+    } = measureCompile('--dev', ['--dev', '--profile-build', '--output', 'output-dev']);
+
+    const codeSize = {
+      releaseBytes: dirSizeBytes(path.join(work, 'output'), '.py'),
+      devBytes: dirSizeBytes(path.join(work, 'output-dev'), '.py'),
+    };
+    console.log(
+      `Code size (.py): Release=${codeSize.releaseBytes} B, --dev=${codeSize.devBytes} B`,
+    );
 
     const slowestModules = checkCompileGuardrails(rel, dev, opts, failures, warnings, entryModule);
     const sentinels = checkCodegenSentinels(path.join(work, 'output'), pyExe, entryModule);
@@ -255,19 +307,205 @@ const main = () => {
       if (!s.ok) failures.push(`Layer 1 sentinel: ${s.name} (${s.detail})`);
     }
 
-    const validated = runAndValidateBenchmarks(work, opts.polypurs, pyExe, entryModule);
+    const rtMeasured = measureInterleaved(
+      () => {
+        const val = runAndValidateBenchmarks(work, opts.polypurs, pyExe, entryModule, 'output');
+        const sumMs = val.times_us.reduce((a, b) => a + b, 0) / 1000;
+        return { elapsedMs: sumMs, payload: val };
+      },
+      { profile: 'composite', rounds: 1, warmup: 0, cacheDir: opts.probeCacheDir },
+    );
+    const validated = rtMeasured.payload;
+    const runtimeInterleaved = stripPayload(rtMeasured);
     const { runtime, caps } = evaluateRuntimeGuardrails(validated, baseline, cal, opts, failures);
+
+    // Layer 1 deterministic code-size evaluation (+2% warn / +5% fail).
+    if (baseline.codeSize?.releaseBytes) {
+      const ev = evaluateMetric({
+        name: 'release_code_size',
+        kind: 'code_size',
+        currentValue: codeSize.releaseBytes,
+        baselineValue: baseline.codeSize.releaseBytes,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+      evaluations.push(ev);
+      recordEvaluation(ev, failures, warnings);
+    }
+
+    // Layer 2 Pass 1 normalized evaluations + conditional Pass 2 ABBA escalation.
+    const maybeEscalate = (ev, name, kind, currentValue, baselineValue, rawDelta, runAb) => {
+      if (ev.needsAb && opts.abOnAlert && opts.baseCompiler) {
+        console.log(`Escalating ${name} to Pass-2 paired ABBA (${opts.abPairs} pairs)...`);
+        const ab = runAb();
+        abResults[name] = ab;
+        const resolved = evaluateMetric({
+          name,
+          kind,
+          currentValue,
+          baselineValue,
+          rawDelta,
+          thresholds: DEFAULT_THRESHOLDS,
+          abResult: ab,
+        });
+        console.log(`  ABBA ${name}: ${resolved.status.toUpperCase()} (${resolved.reason})`);
+        return resolved;
+      }
+      return ev;
+    };
+
+    if (baseline.calibrated?.releaseCompileNorm) {
+      const rawDelta =
+        baseline.calibrated.releaseCompileMs != null
+          ? rel.backendTotalMs - baseline.calibrated.releaseCompileMs
+          : null;
+      let ev = evaluateMetric({
+        name: 'compile_release',
+        kind: 'compile',
+        currentValue: relInterleaved.normMedianRatio,
+        baselineValue: baseline.calibrated.releaseCompileNorm,
+        rawDelta,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+      ev = maybeEscalate(
+        ev,
+        'compile_release',
+        'compile',
+        relInterleaved.normMedianRatio,
+        baseline.calibrated.releaseCompileNorm,
+        rawDelta,
+        () =>
+          runPairedAB(
+            () => {
+              const r = invokeCompiler(opts.baseCompiler, work, entryModule, 'base-Release', [
+                '--output',
+                'output-ab-base',
+              ]);
+              return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
+            },
+            () => {
+              const r = invokeCompiler(opts.bin, work, entryModule, 'head-Release', [
+                '--output',
+                'output-ab-head',
+              ]);
+              return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
+            },
+            { pairs: opts.abPairs, warmupPairs: opts.abWarmupPairs },
+          ),
+      );
+      evaluations.push(ev);
+      recordEvaluation(ev, failures, warnings);
+    }
+
+    if (baseline.calibrated?.devCompileNorm) {
+      const rawDelta =
+        baseline.calibrated.devCompileMs != null
+          ? dev.backendTotalMs - baseline.calibrated.devCompileMs
+          : null;
+      let ev = evaluateMetric({
+        name: 'compile_dev',
+        kind: 'compile',
+        currentValue: devInterleaved.normMedianRatio,
+        baselineValue: baseline.calibrated.devCompileNorm,
+        rawDelta,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+      ev = maybeEscalate(
+        ev,
+        'compile_dev',
+        'compile',
+        devInterleaved.normMedianRatio,
+        baseline.calibrated.devCompileNorm,
+        rawDelta,
+        () =>
+          runPairedAB(
+            () => {
+              const r = invokeCompiler(opts.baseCompiler, work, entryModule, 'base-dev', [
+                '--dev',
+                '--output',
+                'output-ab-dev-base',
+              ]);
+              return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
+            },
+            () => {
+              const r = invokeCompiler(opts.bin, work, entryModule, 'head-dev', [
+                '--dev',
+                '--output',
+                'output-ab-dev-head',
+              ]);
+              return { elapsedMs: r.parsed.backendTotalMs ?? r.wallMs, payload: null };
+            },
+            { pairs: opts.abPairs, warmupPairs: opts.abWarmupPairs },
+          ),
+      );
+      evaluations.push(ev);
+      recordEvaluation(ev, failures, warnings);
+    }
+
+    if (baseline.calibrated?.runtimeNorm) {
+      const rawDelta =
+        baseline.calibrated.runtimeMs != null
+          ? runtime.totalMs - baseline.calibrated.runtimeMs
+          : null;
+      let ev = evaluateMetric({
+        name: 'runtime_total',
+        kind: 'runtime',
+        currentValue: runtimeInterleaved.normMedianRatio,
+        baselineValue: baseline.calibrated.runtimeNorm,
+        rawDelta,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+      ev = maybeEscalate(
+        ev,
+        'runtime_total',
+        'runtime',
+        runtimeInterleaved.normMedianRatio,
+        baseline.calibrated.runtimeNorm,
+        rawDelta,
+        () => {
+          invokeCompiler(opts.baseCompiler, work, entryModule, 'base-Release', [
+            '--output',
+            'output-ab-rt-base',
+          ]);
+          return runPairedAB(
+            () => {
+              const v = runAndValidateBenchmarks(
+                work,
+                opts.polypurs,
+                pyExe,
+                entryModule,
+                'output-ab-rt-base',
+              );
+              return { elapsedMs: v.times_us.reduce((a, b) => a + b, 0) / 1000, payload: null };
+            },
+            () => {
+              const v = runAndValidateBenchmarks(work, opts.polypurs, pyExe, entryModule, 'output');
+              return { elapsedMs: v.times_us.reduce((a, b) => a + b, 0) / 1000, payload: null };
+            },
+            { pairs: opts.abPairs, warmupPairs: opts.abWarmupPairs },
+          );
+        },
+      );
+      evaluations.push(ev);
+      recordEvaluation(ev, failures, warnings);
+    }
 
     const summaryMd = formatSummaryMarkdown({
       opts,
       cal,
+      probe,
       rel,
       relWallMs,
+      relInterleaved,
       dev,
       devWallMs,
+      devInterleaved,
       baseline,
       runtime,
+      runtimeInterleaved,
+      codeSize,
       caps,
+      evaluations,
+      abResults,
       slowestModules,
       failures,
       warnings,
@@ -277,10 +515,18 @@ const main = () => {
     if (opts.jsonOut) {
       const payload = {
         ok: failures.length === 0,
+        probe,
         calibration: cal,
-        compile: { release: rel, dev, slowestModules: slowestModules.slice(0, 10) },
+        codeSize,
+        compile: {
+          release: { ...rel, interleaved: relInterleaved },
+          dev: { ...dev, interleaved: devInterleaved },
+          slowestModules: slowestModules.slice(0, 10),
+        },
         sentinels,
-        runtime,
+        runtime: { ...runtime, interleaved: runtimeInterleaved },
+        evaluations,
+        abResults,
         failures,
         warnings,
       };
@@ -300,4 +546,4 @@ const main = () => {
   }
 };
 
-main();
+await main();

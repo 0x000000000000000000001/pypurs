@@ -1,5 +1,5 @@
 // Thresholds, CLI parsing, baseline loading, compile/sentinel checks,
-// and Markdown summary formatting for `tools/test/ci-benchmark-guard.mjs`.
+// code-size accounting, and Markdown summary formatting for `tools/test/ci-benchmark-guard.mjs`.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +29,23 @@ export const detectPython = (preferred = null) => {
   throw new Error('Python 3.12+ is required for ci-benchmark-guard');
 };
 
+export const dirSizeBytes = (rootPath, suffix = '.py') => {
+  if (!fs.existsSync(rootPath)) return 0;
+  let total = 0;
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === '__pycache__' || ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && (!suffix || ent.name.endsWith(suffix))) {
+        total += fs.statSync(full).size;
+      }
+    }
+  };
+  walk(rootPath);
+  return total;
+};
+
 export const parseArgs = (argv, rootDir) => {
   const defaultNative = path.join(rootDir, 'bin/pypurs-native');
   const defaultJs = path.join(rootDir, 'bin/pypurs.js');
@@ -36,6 +53,11 @@ export const parseArgs = (argv, rootDir) => {
   const mainPolypurs = path.resolve(rootDir, '../../polypurs');
   const opts = {
     bin: fs.existsSync(defaultNative) ? defaultNative : defaultJs,
+    baseCompiler: null,
+    abOnAlert: false,
+    abPairs: 7,
+    abWarmupPairs: 1,
+    probeCacheDir: null,
     polypurs: fs.existsSync(worktreePolypurs) ? worktreePolypurs : mainPolypurs,
     baseline: null,
     libRoot: path.resolve(rootDir, '..'),
@@ -53,6 +75,11 @@ export const parseArgs = (argv, rootDir) => {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--bin') opts.bin = path.resolve(argv[++i]);
+    else if (a === '--base-compiler') opts.baseCompiler = path.resolve(argv[++i]);
+    else if (a === '--ab-on-alert') opts.abOnAlert = true;
+    else if (a === '--ab-pairs') opts.abPairs = Math.max(1, Number(argv[++i]) || 7);
+    else if (a === '--ab-warmup-pairs') opts.abWarmupPairs = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--probe-cache-dir') opts.probeCacheDir = path.resolve(argv[++i]);
     else if (a === '--polypurs') opts.polypurs = path.resolve(argv[++i]);
     else if (a === '--baseline') opts.baseline = path.resolve(argv[++i]);
     else if (a === '--lib-root') opts.libRoot = path.resolve(argv[++i]);
@@ -61,7 +88,7 @@ export const parseArgs = (argv, rootDir) => {
     else if (a === '--json') opts.jsonOut = path.resolve(argv[++i]);
     else if (a === '-h' || a === '--help') {
       console.log(
-        'Usage: node tools/test/ci-benchmark-guard.mjs [--bin <pypurs>] [--polypurs <dir>] [--baseline <file>] [--lib-root <dir>] [--python <bin>] [--summary-file <md>] [--json <file>]',
+        'Usage: node tools/test/ci-benchmark-guard.mjs [--bin <pypurs>] [--base-compiler <pypurs>] [--ab-on-alert] [--ab-pairs <n>] [--polypurs <dir>] [--baseline <file>] [--lib-root <dir>] [--python <bin>] [--summary-file <md>] [--json <file>]',
       );
       process.exit(0);
     } else {
@@ -94,16 +121,47 @@ const resolveBaselinePath = (polypursDir, explicitBaseline) => {
 export const loadBaseline = (polypursDir, explicitBaseline = null) => {
   const baselinePath = resolveBaselinePath(polypursDir, explicitBaseline);
   const data = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
-  const pure = data.suite['pypurs-pure'];
-  const allLabels = pure.labels.map(canonicalLabel);
-  const allTimesUs = pure.times_us;
+  const pure = data.suite?.['pypurs-pure'];
+  const allLabels = pure
+    ? pure.labels.map(canonicalLabel)
+    : (data.runtime?.labels || []).map(canonicalLabel);
+  const allTimesUs = pure ? pure.times_us : data.runtime?.times_us || [];
   const caseMap = new Map(allLabels.map((l, i) => [l, allTimesUs[i]]));
-  const totalMs = allTimesUs.reduce((a, b) => a + b, 0) / 1000;
+  const totalMs =
+    allTimesUs.length > 0
+      ? allTimesUs.reduce((a, b) => a + b, 0) / 1000
+      : Number(data.runtime?.totalMs ?? 0);
+
+  const relNorm = data.compile?.release?.interleaved?.normMedianRatio ?? null;
+  const devNorm = data.compile?.dev?.interleaved?.normMedianRatio ?? null;
+  const rtNorm = data.runtime?.interleaved?.normMedianRatio ?? null;
+  const calibrated =
+    relNorm != null || devNorm != null || rtNorm != null
+      ? {
+          releaseCompileNorm: relNorm,
+          releaseCompileMs: data.compile?.release?.backendTotalMs ?? null,
+          devCompileNorm: devNorm,
+          devCompileMs: data.compile?.dev?.backendTotalMs ?? null,
+          runtimeNorm: rtNorm,
+          runtimeMs: data.runtime?.totalMs ?? totalMs,
+        }
+      : null;
+
+  const codeSize =
+    data.codeSize?.releaseBytes != null || data.codeSize?.devBytes != null
+      ? {
+          releaseBytes: data.codeSize.releaseBytes ?? null,
+          devBytes: data.codeSize.devBytes ?? null,
+        }
+      : null;
+
   return {
     baselinePath,
     allLabels,
     caseMap,
     totalMs,
+    calibrated,
+    codeSize,
   };
 };
 
@@ -241,35 +299,68 @@ export const checkCodegenSentinels = (outDir, pyExe, entryModule = 'AppWip') => 
   return checks;
 };
 
+const formatNorm = (m) =>
+  m ? `\`${m.normMedianRatio.toFixed(2)}x\` (probe ${m.probeMedianMs.toFixed(1)} ms)` : 'n/a';
+
 export const formatSummaryMarkdown = (ctx) => {
-  const { opts, cal, rel, relWallMs, dev, devWallMs, baseline, runtime, caps } = ctx;
+  const { opts, cal, probe, rel, relWallMs, relInterleaved, dev, devWallMs, devInterleaved } = ctx;
+  const { baseline, runtime, runtimeInterleaved, codeSize, caps, evaluations, abResults } = ctx;
   const { slowestModules, failures, warnings, entryModule = 'AppWip' } = ctx;
   const nTotal = baseline.allLabels.length;
-  const pct = (actual, base) => `${(actual / (base * cal.scale)).toFixed(2)}×`;
+  const pct = (actual, base) => (base > 0 ? `${(actual / (base * cal.scale)).toFixed(2)}x` : 'n/a');
+  const probeLine = probe
+    ? `\`${probe.kind}\` (cpu=\`${probe.cpu_ms} ms\`, mem=\`${probe.mem_ms} ms\`, composite=\`${probe.composite_ms} ms\`)`
+    : 'n/a';
+
   return [
     `## pypurs CI Benchmark & Compile Guardrails (\`polypurs\` ${nTotal}/${nTotal})`,
     '',
     `- **Status:** ${failures.length === 0 ? 'PASS' : `FAIL (${failures.length} violation(s))`}`,
-    `- **Binary:** \`${path.basename(opts.bin)}\` · **Runner scale:** \`${cal.scale.toFixed(2)}×\` (calibration \`${cal.calMs.toFixed(1)} ms\` vs M4 Pro \`${M4_PRO_CAL_MS} ms\`)`,
+    `- **Binary:** \`${path.basename(opts.bin)}\` · **Universal probe:** ${probeLine}`,
+    `- **Legacy Python scale:** \`${cal.scale.toFixed(2)}x\` (\`${cal.calMs.toFixed(1)} ms\` vs M4 Pro \`${M4_PRO_CAL_MS} ms\`) · **Code size:** Release \`${codeSize.releaseBytes} B\`, \`--dev\` \`${codeSize.devBytes} B\``,
     `- **Oracles:** \`${nTotal} / ${nTotal}\` exact values validated`,
     '',
     `### Compile Time (\`${entryModule}\`, ${rel.modulesTotal} modules)`,
-    '| Mode | `mu` frontend | Optimize + emit | Backend total | Wall clock | Cap |',
-    '|---|---:|---:|---:|---:|---:|',
-    `| Release | ${rel.frontendMs} ms | ${rel.optEmitMs} ms | **${rel.backendTotalMs} ms** | ${Math.round(relWallMs)} ms | ${opts.maxCompileReleaseMs} ms |`,
-    `| \`--dev\` | ${dev.frontendMs} ms | ${dev.optEmitMs} ms | **${dev.backendTotalMs} ms** | ${Math.round(devWallMs)} ms | ${opts.maxCompileDevMs} ms |`,
+    '| Mode | `mu` frontend | Optimize + emit | Backend total | Wall clock | Normalized ratio | Cap |',
+    '|---|---:|---:|---:|---:|---:|---:|',
+    `| Release | ${rel.frontendMs} ms | ${rel.optEmitMs} ms | **${rel.backendTotalMs} ms** | ${Math.round(relWallMs)} ms | ${formatNorm(relInterleaved)} | ${opts.maxCompileReleaseMs} ms |`,
+    `| \`--dev\` | ${dev.frontendMs} ms | ${dev.optEmitMs} ms | **${dev.backendTotalMs} ms** | ${Math.round(devWallMs)} ms | ${formatNorm(devInterleaved)} | ${opts.maxCompileDevMs} ms |`,
     '',
     '### Runtime Summary (CPython 3.13)',
-    '| Group | Measured | Calibrated baseline | Ratio | Cap |',
-    '|---|---:|---:|---:|---:|',
-    `| **All ${nTotal}** | **${runtime.totalMs.toFixed(2)} ms** | ${(baseline.totalMs * cal.scale).toFixed(2)} ms | **${pct(runtime.totalMs, baseline.totalMs)}** | ${caps.totalCapMs.toFixed(0)} ms |`,
+    '| Group | Measured | Calibrated baseline | Ratio | Normalized ratio | Cap |',
+    '|---|---:|---:|---:|---:|---:|',
+    `| **All ${nTotal}** | **${runtime.totalMs.toFixed(2)} ms** | ${(baseline.totalMs * cal.scale).toFixed(2)} ms | **${pct(runtime.totalMs, baseline.totalMs)}** | ${formatNorm(runtimeInterleaved)} | ${caps.totalCapMs.toFixed(0)} ms |`,
     '',
-    '### Highest Runtime Ratios (baseline >= 200 μs)',
+    ...(evaluations && evaluations.length > 0
+      ? [
+          '### Unified Calibrator Evaluations',
+          '| Metric | Kind | Status | Ratio | Detail |',
+          '|---|---|---|---:|---|',
+          ...evaluations.map(
+            (e) =>
+              `| \`${e.name}\` | \`${e.kind}\` | **${e.status.toUpperCase()}** | ${Number(e.ratio).toFixed(3)}x | ${e.reason} |`,
+          ),
+          '',
+        ]
+      : []),
+    ...(abResults && Object.keys(abResults).length > 0
+      ? [
+          '### Pass-2 Paired Interleaved ABBA Escalations',
+          '| Metric | Pairs | Base median | Head median | Paired ratio | Delta |',
+          '|---|---:|---:|---:|---:|---:|',
+          ...Object.entries(abResults).map(
+            ([k, r]) =>
+              `| \`${k}\` | ${r.pairs} | ${r.baseMedianMs.toFixed(2)} ms | ${r.headMedianMs.toFixed(2)} ms | ${r.pairedMedianRatio.toFixed(4)}x | ${r.deltaMs >= 0 ? '+' : ''}${r.deltaMs.toFixed(2)} ms |`,
+          ),
+          '',
+        ]
+      : []),
+    '### Highest Runtime Ratios (baseline >= 200 us)',
     '| Benchmark | Measured | Calibrated baseline | Ratio |',
     '|---|---:|---:|---:|',
     ...runtime.topRatios.map(
       (r) =>
-        `| \`${r.label}\` | ${r.actualUs.toFixed(1)} μs | ${(r.baseUs * cal.scale).toFixed(1)} μs | ${r.ratio.toFixed(2)}× |`,
+        `| \`${r.label}\` | ${r.actualUs.toFixed(1)} us | ${(r.baseUs * cal.scale).toFixed(1)} us | ${r.ratio.toFixed(2)}x |`,
     ),
     '',
     '### Slowest Modules to Compile (Release)',

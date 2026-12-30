@@ -375,15 +375,16 @@ jobs:
           name: pypurs-native-linux-amd64
           path: pypurs/pypurs/bin
 
-      - name: Cache Spago global state
+      - name: Cache Spago global state and polypurs Spago cache
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/spago-nodejs
             ~/.cache/spago
+            ~/.cache/polypurs-spago
           key: spago-bench-${{ runner.os }}-${{ hashFiles('pypurs/pypurs/bootstrap-sources.json') }}
 
-      - name: Fetch pinned polypurs and pypurs-* libraries
+      - name: Fetch pinned polypurs, PBO, and pypurs-* libraries
         run: |
           (cd bin && sha256sum -c pypurs-native-SHA256SUMS)
           chmod +x bin/pypurs-native
@@ -395,17 +396,60 @@ jobs:
           git -C ../../polypurs remote add origin "$polypurs_url"
           git -C ../../polypurs fetch --depth 1 origin "$polypurs_rev"
           git -C ../../polypurs checkout -q FETCH_HEAD
+          pbo_url="$(node -p "require('./bootstrap-sources.json').compiler.pbo.url")"
+          pbo_rev="$(node -p "require('./bootstrap-sources.json').compiler.pbo.rev")"
+          mkdir -p ../../purescript-backend-optimizer
+          git -C ../../purescript-backend-optimizer init -q
+          git -C ../../purescript-backend-optimizer remote add origin "$pbo_url"
+          git -C ../../purescript-backend-optimizer fetch --depth 1 origin "$pbo_rev"
+          git -C ../../purescript-backend-optimizer checkout -q FETCH_HEAD
           node tools/libs/fetch-pypurs-libs.mjs --dest ..
+
+      - name: Verify polypurs README benchmark coverage sync (100% targets)
+        run: python3 ../../polypurs/bin/ci/readme_manifest.py --backend pypurs --check-sync
 
       - name: Run polypurs compile and runtime guardrails (150/150 oracles)
         run: node tools/test/ci-benchmark-guard.mjs --bin bin/pypurs-native --polypurs ../../polypurs --lib-root .. --json bench-guard.json
 
-      - name: Upload benchmark guardrail report
+      - name: Run polypurs core-extra suites (Release + --dev)
+        run: >-
+          python3 ../../polypurs/bin/ci/run_suite.py
+          --backend pypurs
+          --compiler bin/pypurs-native
+          --lib-root ..
+          --pbo-dir ../../purescript-backend-optimizer
+          --spago-cache ~/.cache/polypurs-spago
+          --spago-bin "$PWD/node_modules/.bin/spago"
+          --category core-extra
+          --profiles release,dev
+          --rounds 1
+          --summary-file "$GITHUB_STEP_SUMMARY"
+          --json bench-core-extra.json
+
+      - name: Run polypurs extended suite (Release)
+        run: >-
+          python3 ../../polypurs/bin/ci/run_suite.py
+          --backend pypurs
+          --compiler bin/pypurs-native
+          --lib-root ..
+          --pbo-dir ../../purescript-backend-optimizer
+          --spago-cache ~/.cache/polypurs-spago
+          --spago-bin "$PWD/node_modules/.bin/spago"
+          --category extended
+          --profiles release
+          --rounds 1
+          --summary-file "$GITHUB_STEP_SUMMARY"
+          --json bench-extended.json
+
+      - name: Upload benchmark guardrail reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-guard-report
-          path: pypurs/pypurs/bench-guard.json
+          path: |
+            pypurs/pypurs/bench-guard.json
+            pypurs/pypurs/bench-core-extra.json
+            pypurs/pypurs/bench-extended.json
           retention-days: 7
 
   private-corpus-gate:
