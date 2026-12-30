@@ -1,6 +1,7 @@
 -- | Discover and read sibling Python FFI `.py` files alongside `.purs` modules.
 module Pypurs.Foreign.PyFiles
   ( resolveForeignPy
+  , resolveForeignPyPaths
   ) where
 
 import Prelude
@@ -56,6 +57,29 @@ resolveForeignPy ffiDirs modules = go 0 [] Map.empty
               go (idx + 1) errs (Map.insert m.name res.source acc)
             else
               go (idx + 1) errs acc
+
+-- | Best-effort read of sibling or `--ffi-dir` Python FFI files for a list of module paths.
+resolveForeignPyPaths
+  :: forall r
+   . Array String
+  -> Array { name :: String, path :: String | r }
+  -> Effect (Map ModuleName String)
+resolveForeignPyPaths ffiDirs nodes = go 0 Map.empty
+  where
+  len = Array.length nodes
+
+  go idx acc
+    | idx >= len = pure acc
+    | otherwise = case Array.index nodes idx of
+        Nothing -> go (idx + 1) acc
+        Just n -> do
+          let mn = ModuleName n.name
+          let candidates = candidatePaths ffiDirs n.path mn
+          res <- readFirstExistingPyImpl candidates
+          if res.found && res.error == "" then
+            go (idx + 1) (Map.insert mn res.source acc)
+          else
+            go (idx + 1) acc
 
 candidatePaths :: Array String -> String -> ModuleName -> Array String
 candidatePaths ffiDirs pursPath (ModuleName modName) =

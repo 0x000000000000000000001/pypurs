@@ -168,7 +168,7 @@ compile mbWarmRef profile options = do
       Left errs -> throwError (error (String.joinWith "\n" errs))
       Right m -> pure m
   let
-    selectedModules = Selection.selectModules targetMains loaded.modules
+    selectedModules = Selection.selectModules targetMains foreignMap loaded.modules
     purlogActive = usePurlog && Array.length targetMains == 1
   applied <- liftEffect $ Profile.measurePure profile "purlog.demand" "" \_ ->
     applyDemand purlogActive options.mainModule selectedModules loaded.demandFacts foreignMap

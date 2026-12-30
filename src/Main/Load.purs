@@ -26,6 +26,7 @@ import Effect.Exception (error)
 import Effect.Ref as Ref
 import Main.Daemon.Snapshot (WarmBackendRef)
 import Main.Options (Options)
+import Main.Selection as Selection
 import Pypurs.Build.CoreFnInputs (LoadedInputs, loadCoreFnInputs)
 import Pypurs.Build.Metrics as Metrics
 import Pypurs.Build.Profile as Profile
@@ -94,6 +95,7 @@ loadMuInputs mbWarmRef options = do
       , verbose: detailed
       , warmCache: warmState.muCache
       , cachedProject: warmState.project
+      , expandFfiReachable: Selection.expandFfiReachable options.ffiDirs
       }
   Metrics.measureDetailed options.quiet detailed "mu frontend" \_ ->
     if not lazyEligible then do

@@ -2,7 +2,12 @@
 -- | Detects mangled `_ps` module tokens (`m_<Mod>`, `f_<Mod>`) and shared
 -- | top-level `sys.modules["..."]` provider/consumer registrations.
 module Pypurs.Analysis.PurlogDemand.FfiScan
-  ( scanPyFfiTargets
+  ( buildMangledModMap
+  , collectSysModulesEdges
+  , scanMangledTokens
+  , scanPyFfiEdges
+  , scanPyFfiTargets
+  , scanSysModKeys
   ) where
 
 import Prelude
@@ -18,7 +23,32 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
+import Pypurs.PyAst.Names (mangleForeignModuleName, mangleModuleName)
 import PureScript.Backend.Optimizer.CoreFn (ModuleName(..))
+
+-- | Map mangled `_ps` module tokens (`m_<Mod>`, `f_<Mod>`) back to PureScript module names.
+buildMangledModMap :: Array String -> Map String String
+buildMangledModMap = foldl addMangled Map.empty
+  where
+  addMangled acc name =
+    let
+      mn = ModuleName name
+    in
+      Map.insert (mangleModuleName mn) name (Map.insert (mangleForeignModuleName mn) name acc)
+
+-- | Scan all resolved Python FFI sources for cross-module references among known modules.
+scanPyFfiEdges
+  :: Array String
+  -> Map ModuleName String
+  -> Array { fromMod :: String, toMod :: String }
+scanPyFfiEdges knownMods foreignMap =
+  if Map.isEmpty foreignMap then []
+  else
+    let
+      modByMangled = buildMangledModMap knownMods
+      entries = Map.toUnfoldable foreignMap :: Array (Tuple ModuleName String)
+    in
+      scanPyFfiTargets modByMangled entries
 
 -- | Scan Python FFI sources for cross-module references:
 -- | 1. Mangled `_ps` module tokens (`m_<Mod>`, `f_<Mod>`), catching `from _ps import ...`,

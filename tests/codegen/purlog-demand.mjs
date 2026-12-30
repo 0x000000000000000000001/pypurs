@@ -490,3 +490,203 @@ secretValue = "from-ffi-target"
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('FFI-only cross-module imports and transitive deps are preserved in --release and --dev', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pypurs-ffi-reachability-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src', 'Nested'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'spago.yaml'),
+      'package:\n  name: ffi-reachability-test\n  dependencies: []\nworkspace:\n  packageSet:\n    registry: 77.10.1\n',
+    );
+
+    // Unrelated module: must still be pruned in both --release and --dev.
+    fs.writeFileSync(
+      path.join(dir, 'src', 'CompletelyUnused.purs'),
+      `module CompletelyUnused (unusedValue) where
+
+unusedValue :: Int
+unusedValue = 999
+`,
+    );
+
+    // 2nd-hop FFI target (no PureScript import anywhere).
+    fs.writeFileSync(
+      path.join(dir, 'src', 'FfiDeepTarget.purs'),
+      `module FfiDeepTarget (deepTag) where
+
+deepTag :: String
+deepTag = "deep-ok"
+`,
+    );
+
+    // Unimported sys.modules provider (no PureScript import anywhere).
+    fs.writeFileSync(
+      path.join(dir, 'src', 'UnimportedSysProvider.purs'),
+      `module UnimportedSysProvider (providerInit) where
+
+foreign import providerInit :: String
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'UnimportedSysProvider.py'),
+      `import sys
+
+sys.modules["_pypurs_unimported_provider_key"] = "sys-found"
+providerInit = "ready"
+`,
+    );
+
+    // Transitive PureScript dep of Nested.FfiOnlyTarget with mixed types + 2nd FFI hop.
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Nested', 'FfiOnlyDep.purs'),
+      `module Nested.FfiOnlyDep (Kind(..), Scale(..), formatPayload) where
+
+data Kind = Alpha Int | Beta Boolean
+newtype Scale = Scale Number
+
+foreign import readDeepAndSys :: String -> String
+
+formatPayload :: { label :: String, kind :: Kind, scale :: Scale } -> String
+formatPayload rec =
+  case rec.kind of
+    Alpha _ -> readDeepAndSys rec.label
+    Beta flag ->
+      case rec.scale of
+        Scale _ -> if flag then readDeepAndSys rec.label else "off"
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Nested', 'FfiOnlyDep.py'),
+      `import sys
+from . import m_FfiDeepTarget as _Deep
+
+
+def readDeepAndSys(label: str) -> str:
+    sys_tag = sys.modules.get("_pypurs_unimported_provider_key", "not-loaded")
+    return f"{label}:{_Deep.deepTag}:{sys_tag}"
+`,
+    );
+
+    // 1st-hop FFI target referenced ONLY via Bridge.py (never imported in PureScript).
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Nested', 'FfiOnlyTarget.purs'),
+      `module Nested.FfiOnlyTarget (runTarget) where
+
+import Nested.FfiOnlyDep (Kind(..), Scale(..), formatPayload)
+
+runTarget :: String -> String
+runTarget label = formatPayload { label, kind: Beta true, scale: Scale 1.5 }
+`,
+    );
+
+    // Bridge imported by Main; its .py file directly imports m_Nested__FfiOnlyTarget.
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Bridge.purs'),
+      `module Bridge (callBridge) where
+
+foreign import callBridge :: String -> String
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Bridge.py'),
+      `from . import m_Nested__FfiOnlyTarget as _Target
+
+
+def callBridge(s: str) -> str:
+    return _Target.runTarget(s)
+`,
+    );
+
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.purs'),
+      `module Main (main) where
+
+import Bridge (callBridge)
+
+foreign import data Effect :: Type -> Type
+foreign import data Unit :: Type
+foreign import printLine :: String -> Effect Unit
+
+main :: Effect Unit
+main = printLine (callBridge "ok")
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'Main.py'),
+      `def printLine(s: str) -> None:
+    print(s)
+`,
+    );
+
+    const cases = [
+      { label: 'release-cached', args: ['--main', 'Main', '--release', '--output', 'out-rel'] },
+      { label: 'dev-cached', args: ['--main', 'Main', '--dev', '--output', 'out-dev'] },
+      {
+        label: 'release-sources-nocache',
+        args: [
+          '--force',
+          '--no-cache',
+          '--release',
+          '--main',
+          'Main',
+          '--sources',
+          'src/**/*.purs',
+          '--output',
+          'out-rel-src',
+        ],
+      },
+      {
+        label: 'dev-sources-nocache',
+        args: [
+          '--force',
+          '--no-cache',
+          '--dev',
+          '--main',
+          'Main',
+          '--sources',
+          'src/**/*.purs',
+          '--output',
+          'out-dev-src',
+        ],
+      },
+    ];
+
+    for (const { label, args } of cases) {
+      const outDir = args[args.indexOf('--output') + 1];
+      runCli(args, dir);
+      assert.equal(
+        fs.existsSync(path.join(dir, outDir, '_ps', 'm_Nested__FfiOnlyTarget.py')),
+        true,
+        `${label}: FfiOnlyTarget must be emitted`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(dir, outDir, '_ps', 'm_Nested__FfiOnlyDep.py')),
+        true,
+        `${label}: transitive dep FfiOnlyDep must be emitted`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(dir, outDir, '_ps', 'm_FfiDeepTarget.py')),
+        true,
+        `${label}: 2nd-hop FFI target FfiDeepTarget must be emitted`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(dir, outDir, '_ps', 'm_UnimportedSysProvider.py')),
+        true,
+        `${label}: unimported sys.modules provider must be emitted`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(dir, outDir, '_ps', 'm_CompletelyUnused.py')),
+        false,
+        `${label}: unrelated unused module must remain pruned`,
+      );
+      const out = execFileSync(pythonExe, [`${outDir}/Main/main.py`], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(out, 'ok:deep-ok:not-loaded', `${label}: runtime output mismatch`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

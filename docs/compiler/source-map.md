@@ -33,7 +33,7 @@ CLI entry points, option parsing, workspace preparation, project scaffolding, bu
 | [`Main.Init`](../../src/Main/Init.purs) | `pypurs init [dir] [--force]` zero-dependency starter project scaffolder. |
 | [`Main.Load`](../../src/Main/Load.purs) | Input discovery and lazy CoreFn loading for `Main` (embedded `mu` or `--from-corefn`). |
 | [`Main.Options`](../../src/Main/Options.purs) | CLI option parsing, usage help, and version identity for pypurs. |
-| [`Main.Selection`](../../src/Main/Selection.purs) | Select target main modules and prune CoreFn modules to their reachable import closure. |
+| [`Main.Selection`](../../src/Main/Selection.purs) | Select target main modules and prune CoreFn modules to their reachable PureScript-import + Python-FFI closure. |
 | [`Main.Watch`](../../src/Main/Watch.purs) | Foreground `--watch` rebuild loop for `.purs` and `.py` source files. |
 
 ## Core Leaf Modules

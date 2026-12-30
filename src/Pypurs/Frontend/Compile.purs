@@ -60,6 +60,11 @@ type FrontendConfig =
   , verbose :: Boolean
   , warmCache :: Maybe Mu.WarmMuCache
   , cachedProject :: Maybe SpagoProject
+  , expandFfiReachable ::
+      Array String
+      -> Array { name :: String, path :: String, deps :: Array String }
+      -> Set String
+      -> Effect (Set String)
   }
 
 type FrontendResult =
@@ -103,13 +108,12 @@ runMuFrontend config = do
 
 runMuFrontendLazy :: FrontendConfig -> Aff LazyFrontendResult
 runMuFrontendLazy config = do
-  let
-    paths = buildScopePaths config
-    muOpts = compileOptions config paths
-  runCtx <- compileWithFastScope config paths muOpts
+  let paths = buildScopePaths config
+  runCtx <- compileWithFastScope config paths
   res <- requireCompileResult config runCtx.proj runCtx.muRes
+  targetEntries <- liftEffect (selectModuleEntries config res.moduleEntries)
   let
-    targetEntries = selectModuleEntries config res.moduleEntries
+    muOpts = compileOptions config paths runCtx.proj.files
     targetSet = Set.fromFoldable (map _.name targetEntries)
     targetOrderedKeys = Array.filter (\k -> Set.member k targetSet) res.orderedKeys
     targetCompiled = Array.filter (\m -> Set.member m.modKey targetSet) res.compiled
@@ -171,14 +175,14 @@ buildScopePaths config =
     , pkgNameStr: fromMaybe "" config.spagoPackage
     }
 
-compileOptions :: FrontendConfig -> ScopePaths -> Mu.CompileOptions
-compileOptions config paths =
+compileOptions :: FrontendConfig -> ScopePaths -> Array String -> Mu.CompileOptions
+compileOptions config paths allPaths =
   let
     prePruneFilter =
       if paths.scopeKey == "" then Nothing
       else Just
         { scopeKey: paths.scopeKey
-        , select: \nodes -> pure (reachableNames paths.scopeKey nodes)
+        , select: \nodes -> selectReachableNodes config allPaths paths.scopeKey nodes
         }
   in
     (Mu.defaultCompileOptions config.outputDir)
@@ -196,15 +200,15 @@ compileOptions config paths =
 compileWithFastScope
   :: FrontendConfig
   -> ScopePaths
-  -> Mu.CompileOptions
   -> Aff
        { proj :: SpagoProject
        , muRes :: Either (Array Mu.Diagnostic) Mu.CompileResult
        , usedFast :: Boolean
        }
-compileWithFastScope config paths muOpts = case config.cachedProject of
+compileWithFastScope config paths = case config.cachedProject of
   Just proj | not config.forceBuild && not config.noCache && not (Array.null proj.files) -> do
-    muRes <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
+    muRes <- liftEffect
+      (Mu.compileFilesWithHost Host.muHost (compileOptions config paths proj.files) proj.files)
     case muRes of
       Right res -> pure { proj, muRes: Right res, usedFast: true }
       Left _ -> compileFull
@@ -220,7 +224,10 @@ compileWithFastScope config paths muOpts = case config.cachedProject of
           paths.pkgNameStr
       else pure { ok: false, files: [], packageDirs: [], censorWarnings: [] }
     if fastHit.ok then do
-      resFast <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts fastHit.files)
+      resFast <- liftEffect
+        ( Mu.compileFilesWithHost Host.muHost (compileOptions config paths fastHit.files)
+            fastHit.files
+        )
       case resFast of
         Right res -> pure
           { proj:
@@ -236,7 +243,8 @@ compileWithFastScope config paths muOpts = case config.cachedProject of
   where
   compileFull = do
     proj <- discoverSources config
-    muRes <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
+    muRes <- liftEffect
+      (Mu.compileFilesWithHost Host.muHost (compileOptions config paths proj.files) proj.files)
     pure { proj, muRes, usedFast: false }
 
 discoverSources :: FrontendConfig -> Aff SpagoProject
@@ -296,28 +304,39 @@ requireCompileResult config project = case _ of
     pure res
 
 selectModuleEntries
-  :: FrontendConfig -> Array Mu.ModuleManifestEntry -> Array Mu.ModuleManifestEntry
+  :: FrontendConfig
+  -> Array Mu.ModuleManifestEntry
+  -> Effect (Array Mu.ModuleManifestEntry)
 selectModuleEntries config entries = case config.mainModule of
-  Just mainMod | config.pruneToMain && mainMod /= "" ->
+  Just mainMod | config.pruneToMain && mainMod /= "" -> do
     let
+      graph = map (\e -> { name: e.name, path: e.path, deps: e.deps }) entries
       depMap = foldl (\acc e -> Map.insert e.name e.deps acc) Map.empty entries
-      keep = reachableFromDepMap mainMod depMap
-    in
-      Array.filter (\e -> Set.member e.name keep) entries
-  _ -> entries
+      baseKeep = reachableFromDepMap mainMod depMap
+    keep <- config.expandFfiReachable (map _.path entries) graph baseKeep
+    pure (Array.filter (\e -> Set.member e.name keep) entries)
+  _ -> pure entries
 
-reachableNames
-  :: String -> Array { name :: String, path :: String, depsCsv :: String } -> Set String
-reachableNames root nodes =
+selectReachableNodes
+  :: FrontendConfig
+  -> Array String
+  -> String
+  -> Array { name :: String, path :: String, depsCsv :: String }
+  -> Effect (Set String)
+selectReachableNodes config allPaths root nodes =
   let
-    depMap = foldl
-      ( \acc n -> Map.insert n.name (Array.filter (_ /= "") (String.split (Pattern ",") n.depsCsv))
-          acc
+    graph = map
+      ( \n ->
+          { name: n.name
+          , path: n.path
+          , deps: Array.filter (_ /= "") (String.split (Pattern ",") n.depsCsv)
+          }
       )
-      Map.empty
       nodes
+    depMap = foldl (\acc n -> Map.insert n.name n.deps acc) Map.empty graph
+    baseKeep = reachableFromDepMap root depMap
   in
-    reachableFromDepMap root depMap
+    config.expandFfiReachable allPaths graph baseKeep
 
 reachableFromDepMap :: String -> Map String (Array String) -> Set String
 reachableFromDepMap root depMap =
