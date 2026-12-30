@@ -5,6 +5,20 @@ All notable changes to `pypurs` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-30
+
+### Fixed
+
+- **Python FFI transitive module reachability (`Main.Selection` and `Pypurs.Frontend.Compile`):**
+  - Module selection (`Main.Selection.selectModules`) and embedded `mu` frontend pre-pruning (`Pypurs.Frontend.Compile`) now walk both PureScript `import` edges and Python FFI cross-module references (`m_<Mod>`, `f_<Mod>`, and `sys.modules["..."]` via `Pypurs.Analysis.PurlogDemand.FfiScan` and `Pypurs.Foreign.PyFiles`) transitively.
+  - Prevents PureScript modules referenced solely from sibling or `--ffi-dir` `.py` FFI files (and their transitive dependencies) from being pruned before optimization in both `--release` and `--dev` builds, with regression coverage in [`tests/codegen/purlog-demand.mjs`](tests/codegen/purlog-demand.mjs).
+
+### Changed
+
+- **CI benchmark guardrails and universal calibrator:**
+  - Upgraded [`tools/test/ci-benchmark-guard.mjs`](tools/test/ci-benchmark-guard.mjs) and [`tools/test/bench-guard-config.mjs`](tools/test/bench-guard-config.mjs) to interleave `polypurs`'s shared C11 multi-profile probe (`cpu_alu` + `mem_alloc`), enforce unified Layer-1 code-size and Layer-2 normalized thresholds, and support conditional Pass-2 paired interleaved ABBA escalation (`--base-compiler` + `--ab-on-alert`).
+  - Wired 100% README-driven `polypurs` CI coverage (`core`, `core-extra`, `extended`, and blocking README sync check) into `.github/workflows/check.yml`, pinning `polypurs` `2a555e3`.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added
