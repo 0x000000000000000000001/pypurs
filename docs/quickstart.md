@@ -4,7 +4,7 @@ This guide walks through installing `pypurs`, compiling your first PureScript pr
 
 ## 1. Install pypurs
 
-Install the standalone native binary (zero Node.js, zero `purs`, SHA-256 verified):
+Install (or update) the standalone native binary (zero Node.js, zero `purs`, SHA-256 verified):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | sh

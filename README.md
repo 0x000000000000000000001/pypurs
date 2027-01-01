@@ -65,7 +65,7 @@ cd ~ && rm -rf /tmp/pypurs-try
 
 ## Quick start
 
-Install `pypurs` globally:
+Install (or update) `pypurs` globally:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/pypurs/main/install.sh | sh
